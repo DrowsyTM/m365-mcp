@@ -112,7 +112,18 @@ export async function getTranscriptContent(
   );
 
   if (!response.ok) {
-    return response;
+    const { code } = response.error;
+    if (code !== ErrorCode.AUTH_REQUIRED && code !== ErrorCode.AUTH_EXPIRED) return response;
+
+    // WorkingSetFiles and the meeting chat use different credentials.
+    const fromChat = await getTranscriptFromMeetingChat(threadId);
+    if (fromChat) return fromChat;
+    if (code === ErrorCode.AUTH_EXPIRED) return response;
+
+    return err(createError(
+      ErrorCode.ACCESS_DENIED,
+      'WorkingSetFiles denied access, and the meeting chat did not contain a transcript link.',
+    ));
   }
 
   const data = response.value.data;
@@ -209,7 +220,7 @@ function parseTranscriptMediaUrl(value: string): URL | null {
 /**
  * Fallback: finds the newest recording message in the meeting chat and fetches its
  * `amsTranscript` (WebVTT) from the Teams async media gateway with the skype token.
- * Returns null when the chat has no transcript link, so the caller reports NOT_FOUND.
+ * Returns null when the chat has no transcript link.
  */
 async function getTranscriptFromMeetingChat(threadId: string): Promise<Result<TranscriptResult> | null> {
   const auth = requireMessageAuth();
@@ -233,7 +244,13 @@ async function getTranscriptFromMeetingChat(threadId: string): Promise<Result<Tr
     redirect: 'error',
     headers: { 'Authorization': `skype_token ${auth.value.skypeToken}` },
   });
-  if (!response.ok) return response;
+  if (!response.ok) {
+    // At this HTTP boundary AUTH_REQUIRED means the media gateway returned 403, not 401.
+    if (response.error.code === ErrorCode.AUTH_REQUIRED) {
+      return err(createError(ErrorCode.ACCESS_DENIED, `Meeting chat transcript download denied: ${response.error.message}`));
+    }
+    return response;
+  }
 
   const entries = parseVttTranscript(String(response.value.data));
   if (entries.length === 0) {

@@ -1704,7 +1704,7 @@ Without this `Prefer` header, the API returns `400 Resource not found for the se
 
 The Teams web app stores meeting recordings on SharePoint/OneDrive. The Substrate WorkingSetFiles API indexes these files with meeting metadata, including the **full transcript JSON** embedded in `ItemProperties.Default.TranscriptJson`.
 
-This means the transcript can be retrieved in a **single API call** using the existing Substrate search token — no Graph API permissions or Azure App registration required.
+When the index has no matching recording or returns HTTP `401` or `403`, the tool checks the meeting chat for its transcript link using Teams messaging credentials. If the chat has no link, an original `401` is preserved so the server can refresh credentials. No Graph permission or Azure app registration is required.
 
 **Query Parameters:**
 
