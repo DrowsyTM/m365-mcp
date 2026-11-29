@@ -47,6 +47,9 @@ export interface TranscriptResult {
 /** Substrate WorkingSetFiles endpoint for finding meeting recordings + transcripts. */
 const WORKING_SET_FILES_URL = 'https://substrate.office.com/api/beta/me/WorkingSetFiles/';
 
+/** Dedicated Teams async media gateway, including its regional subdomains. */
+const TRANSCRIPT_MEDIA_HOST = 'asyncgw.teams.microsoft.com';
+
 /** Fields to select from WorkingSetFiles. */
 const WORKING_SET_SELECT = [
   'SharePointItem',
@@ -195,6 +198,14 @@ function buildTranscriptResult(
   };
 }
 
+function parseTranscriptMediaUrl(value: string): URL | null {
+  if (!URL.canParse(value)) return null;
+  const url = new URL(value);
+  if (url.protocol !== 'https:' || url.port || url.username || url.password) return null;
+  if (url.hostname !== TRANSCRIPT_MEDIA_HOST && !url.hostname.endsWith(`.${TRANSCRIPT_MEDIA_HOST}`)) return null;
+  return url;
+}
+
 /**
  * Fallback: finds the newest recording message in the meeting chat and fetches its
  * `amsTranscript` (WebVTT) from the Teams async media gateway with the skype token.
@@ -212,8 +223,14 @@ async function getTranscriptFromMeetingChat(threadId: string): Promise<Result<Tr
   const transcriptUrl = recording?.links?.find(l => l.contentType === 'amsTranscript')?.url;
   if (!recording || !transcriptUrl) return null;
 
-  const response = await httpRequest<string>(transcriptUrl, {
+  const mediaUrl = parseTranscriptMediaUrl(transcriptUrl);
+  if (!mediaUrl) {
+    return err(createError(ErrorCode.API_ERROR, 'Meeting chat transcript link does not point to the Teams media gateway.', { retryable: false }));
+  }
+
+  const response = await httpRequest<string>(mediaUrl.href, {
     method: 'GET',
+    redirect: 'error',
     headers: { 'Authorization': `skype_token ${auth.value.skypeToken}` },
   });
   if (!response.ok) return response;

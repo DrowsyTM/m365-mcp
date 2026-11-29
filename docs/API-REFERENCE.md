@@ -1824,6 +1824,10 @@ The `TranscriptJson` field is a JSON string containing the full transcript:
 - `Visualization.StaticTeaser` contains a short preview of the transcript
 - The SharePoint `media/transcripts` endpoint is also available for streaming the transcript separately (used by the Teams web player), but the WorkingSetFiles approach is simpler as it returns everything in one call
 
+### Meeting chat fallback
+
+If WorkingSetFiles has no matching recording, the tool checks the meeting chat for a WebVTT transcript. Authenticated downloads are limited to HTTPS on `asyncgw.teams.microsoft.com` and its regional subdomains, on the default port and without URL credentials. Redirects are not followed.
+
 ---
 
 ## Files & Attachments
