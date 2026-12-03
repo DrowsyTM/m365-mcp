@@ -1900,7 +1900,7 @@ The Teams web client (`5e3ce6c0-…`) can mint the token directly with the norma
 
 - The token is requested only when an Assignments tool runs, with a single HTTP exchange. It never launches a browser or refreshes the core Teams tokens.
 - Assignments auth failures never surface as `AUTH_REQUIRED`/`AUTH_EXPIRED`, so they can't trigger the server's auto-login or disturb the main Teams session.
-- These Azure AD errors are treated as a definitive refusal (`ACCESS_DENIED`) and remembered for 30 minutes, or until `teams_login`: `AADSTS50105` (user not assigned), `53003` (Conditional Access block), `65001`/`65004` (consent), `90094` (admin consent required), `500011` (resource not in tenant), `650057` (invalid resource), `700016` (app not found).
+- These Azure AD errors are treated as a definitive refusal (`ACCESS_DENIED`) and remembered for 30 minutes, or until `m365_login`: `AADSTS50105` (user not assigned), `53003` (Conditional Access block), `65001`/`65004` (consent), `90094` (admin consent required), `500011` (resource not in tenant), `650057` (invalid resource), `700016` (app not found).
 - A 401 from the API discards the token and returns a retryable error; the next call requests a fresh one.
 
 ### List My Work

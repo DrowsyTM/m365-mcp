@@ -160,7 +160,7 @@ const findChannelToolDefinition: Tool = {
 };
 
 const searchEmailToolDefinition: Tool = {
-  name: 'teams_search_email',
+  name: 'outlook_search_email',
   description: 'Search emails in the user\'s mailbox. Returns matching emails with subject, sender, recipients, timestamp, preview, read status, and pagination info. Each result\'s id can be passed to teams_get_email to fetch the full body, recipients and attachment list. Supports the same search operators as Outlook: from:email, to:name, subject:"text", hasattachment:true, sent:YYYY-MM-DD, sent:>=YYYY-MM-DD, sent:today, is:read, is:unread. Results sorted by recency. Uses the same authentication as Teams — no additional login required.',
   inputSchema: {
     type: 'object',
@@ -189,13 +189,13 @@ const searchEmailToolDefinition: Tool = {
 
 const getEmailToolDefinition: Tool = {
   name: 'teams_get_email',
-  description: 'Fetch the full content of one email: complete body, all recipients (to/cc/bcc), and the attachment list (names, types, sizes). Pass an id from teams_search_email results — search returns only a short preview, use this to read the whole message. The body is returned as readable plain text, with links listed separately. Read-only; does not mark the email as read or download attachments.',
+  description: 'Fetch the full content of one email: complete body, all recipients (to/cc/bcc), and the attachment list (names, types, sizes). Pass an id from outlook_search_email results — search returns only a short preview, use this to read the whole message. The body is returned as readable plain text, with links listed separately. Read-only; does not mark the email as read or download attachments.',
   inputSchema: {
     type: 'object',
     properties: {
       id: {
         type: 'string',
-        description: 'Email id from a teams_search_email result.',
+        description: 'Email id from an outlook_search_email result.',
       },
     },
     required: ['id'],

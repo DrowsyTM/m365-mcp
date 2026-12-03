@@ -134,7 +134,7 @@ async function refreshViaHeadlessBrowser(): Promise<Result<void>> {
     const message = error instanceof Error ? error.message : 'Unknown error';
     return err(createError(
       ErrorCode.UNKNOWN,
-      `Token refresh via browser failed: ${message}. Call teams_login to re-authenticate.`,
+      `Token refresh via browser failed: ${message}. Call m365_login to re-authenticate.`,
     ));
   }
 }

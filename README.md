@@ -51,13 +51,13 @@ Point your MCP client at the fork's build. The upstream `msteams-mcp` npm packag
 }
 ```
 
-Ask your assistant to call `teams_login` once and complete the Microsoft sign-in in the browser.
+Ask your assistant to call `m365_login` once and complete the Microsoft sign-in in the browser.
 
 ## How it works
 
 This server calls Microsoft's Teams services directly (Substrate, chatsvc, CSA), using the authenticated session created by the Teams web app.
 
-1. `teams_login` opens a browser for your normal Microsoft sign-in.
+1. `m365_login` opens a browser for your normal Microsoft sign-in.
 2. The resulting OAuth tokens and session data are encrypted and cached locally.
 3. Routine operations use those tokens directly, without browser automation.
 4. Expiring tokens are refreshed automatically over HTTP, with headless browser SSO as a fallback.
@@ -82,13 +82,15 @@ Add `"env": { "TEAMS_MCP_READ_ONLY": "true" }` to the Teams server entry and res
 
 For the CLI, set the variable in your shell before running commands: `export TEAMS_MCP_READ_ONLY=true` in Bash or `$env:TEAMS_MCP_READ_ONLY = 'true'` in PowerShell.
 
-This mode blocks actions such as sending or editing messages, changing read status, and downloading files to the server's disk. Normal sign-in and token refresh still work. Thread reads cannot use `markRead: true`, and `teams_login` cannot use `forceNew: true`. The mode does not change your Microsoft account's permissions or OAuth scopes. Leave the variable unset to keep the full tool set.
+This mode blocks actions such as sending or editing messages, changing read status, and downloading files to the server's disk. Normal sign-in and token refresh still work. Thread reads cannot use `markRead: true`, and `m365_login` cannot use `forceNew: true`. The mode does not change your Microsoft account's permissions or OAuth scopes. Leave the variable unset to keep the full tool set.
 
 ### CLI
 
 From the built checkout, run `node dist/cli.js help` for the command list. To use `msteams` directly, run `npm install --global .` from the built checkout. See [CLI Usage](#cli-usage) for examples.
 
 ## Available Tools
+
+**Upgrading an MCP client?** Update saved calls and allowlists: `teams_login` → `m365_login`, `teams_status` → `m365_status`, and `teams_search_email` → `outlook_search_email`. The old MCP names are no longer accepted. The CLI commands `msteams login`, `msteams status`, and `msteams email` are unchanged.
 
 
 
@@ -98,8 +100,8 @@ From the built checkout, run `node dist/cli.js help` for the command list. To us
 | Tool                 | Description                                                                                                                                           |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `teams_search`       | Search Teams messages with operators (`from:`, `sent:`, `in:`, `hasattachment:`, etc.)                                                                |
-| `teams_search_email` | Search emails in your mailbox (same auth as Teams - no extra login)                                                                                   |
-| `teams_get_email`    | Get one email's full body, recipients and attachment list, by ID from `teams_search_email`                                                            |
+| `outlook_search_email` | Search emails in your mailbox (same auth as Teams - no extra login) |
+| `teams_get_email`    | Get one email's full body, recipients and attachment list, by ID from `outlook_search_email` |
 | `teams_list_chats`   | List recent conversations (1:1, group, meeting, channel) with a last-message preview                                                                  |
 | `teams_get_new_messages` | New messages across conversations since an opaque cursor; cheap polling with compact summaries (`after`/`nextAfter`)                              |
 | `teams_get_message`  | Get full message content and reactions using a conversation ID and a plain message ID |
@@ -214,15 +216,15 @@ Download attachments (Word, PowerPoint and other files) with `teams_download_fil
 
 | Tool           | Description                            |
 | -------------- | -------------------------------------- |
-| `teams_login`  | Trigger manual login (opens browser)   |
-| `teams_status` | Check authentication and session state |
+| `m365_login`   | Trigger manual login (opens browser)   |
+| `m365_status`  | Check authentication and session state |
 
 
 
 
 ### Search Operators
 
-Both `teams_search` (Teams messages) and `teams_search_email` (emails) support native operators:
+Both `teams_search` (Teams messages) and `outlook_search_email` (emails) support native operators:
 
 ```
 from:sarah@company.com     # Messages/emails from person
@@ -332,8 +334,8 @@ npm run cli -- send "Hi" --to "conversation-id"
 
 ## Limitations
 
-- **Login required** - Run `teams_login` to authenticate (opens browser)
-- **Token expiry** - Tokens expire after ~1 hour; headless refresh is attempted or run `teams_login` again when needed
+- **Login required** - Run `m365_login` to authenticate (opens browser)
+- **Token expiry** - Tokens expire after ~1 hour; headless refresh is attempted or run `m365_login` again when needed
 - **Undocumented APIs** - Uses Microsoft's internal APIs which may change without notice
 - **Search limitations** - Full-text search only; thread replies not matching search terms won't appear (but LLM will likely use `teams_get_thread` for full context)
 - **Assignments** - Education tenants only. Turn-in and undo turn-in act on your real account; handing in again records a new hand-in date that your teacher sees
@@ -349,9 +351,9 @@ Session data is stored in a user config directory:
 
 The app encrypts `session-state.json`. A `token-cache.json` left by an older build is no longer read. Treat it and the browser profile (`browser-profile/` or `browser-profile-firefox/`) as sensitive: the browser profile contains sign-in cookies and is not encrypted by the app.
 
-If your session expires, call `teams_login`.
+If your session expires, call `m365_login`.
 
-The connector uses one account at a time. If it cannot identify a single account from your saved session, sign in with a dedicated profile using `teams_login` with `forceNew: true` (full mode only). This deletes the saved login and browser profile. Automatic recovery does not replay a request if it cannot verify that the signed-in account stayed the same.
+The connector uses one account at a time. If it cannot identify a single account from your saved session, sign in with a dedicated profile using `m365_login` with `forceNew: true` (full mode only). This deletes the saved login and browser profile. Automatic recovery does not replay a request if it cannot verify that the signed-in account stayed the same.
 
 ## Development
 

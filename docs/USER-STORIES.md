@@ -957,8 +957,8 @@ The following tools are implemented:
 **Profile & Status:**
 - `teams_get_me` - Current user profile
 - `teams_get_activity` - Activity feed
-- `teams_status` - Auth status check
-- `teams_login` - Manual login
+- `m365_status` - Auth status check
+- `m365_login` - Manual login
 
 **Chat Management:**
 - `teams_get_chat` - Get 1:1 conversation ID

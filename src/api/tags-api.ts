@@ -60,8 +60,8 @@ export async function listTeamTags(
   if (!regionConfig) {
     return err(createError(
       ErrorCode.AUTH_REQUIRED,
-      'Could not determine region. Please run teams_login to authenticate.',
-      { suggestions: ['Call teams_login to authenticate'] }
+      'Could not determine region. Please run m365_login to authenticate.',
+      { suggestions: ['Call m365_login to authenticate'] }
     ));
   }
 

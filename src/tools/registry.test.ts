@@ -36,7 +36,7 @@ vi.mock('./people-tools.js', () => ({
 
 vi.mock('./auth-tools.js', () => ({
   authTools: [{
-    definition: { name: 'teams_login' },
+    definition: { name: 'm365_login' },
     schema: z.object({}),
     handler: vi.fn().mockResolvedValue({ success: true }),
   }],

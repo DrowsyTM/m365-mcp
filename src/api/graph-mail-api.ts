@@ -1,7 +1,7 @@
 /**
  * Single-email reads via Microsoft Graph /me/messages.
  *
- * `teams_search_email` results carry the message's Graph REST id, which this
+ * `outlook_search_email` results carry the message's Graph REST id, which this
  * fetches directly. Auth is the Teams client's own cached Graph token, which
  * includes Mail.ReadWrite. Like file downloads it is optional: a failure never
  * surfaces as AUTH_REQUIRED/AUTH_EXPIRED, so it can't trigger the server's
@@ -23,12 +23,12 @@ const MESSAGE_SELECT =
   'importance,isRead,webLink,conversationId,internetMessageId,body';
 const ATTACHMENTS_EXPAND = 'attachments($select=name,contentType,size,isInline)';
 
-/** Fetches one email by an `id` from teams_search_email results. Read-only. */
+/** Fetches one email by an `id` from outlook_search_email results. Read-only. */
 export async function getEmail(id: string): Promise<Result<EmailDetail>> {
   if (!id || /\s/.test(id)) {
     return err(createError(ErrorCode.INVALID_INPUT,
       'id must be a non-empty message id with no whitespace',
-      { suggestions: ["Use an 'id' value from teams_search_email results"] }));
+      { suggestions: ["Use an 'id' value from outlook_search_email results"] }));
   }
 
   const tokenResult = await requireGraphTokenAsync();
@@ -47,5 +47,5 @@ export async function getEmail(id: string): Promise<Result<EmailDetail>> {
   if (response.error.code !== ErrorCode.NOT_FOUND) return response;
   return err(createError(ErrorCode.NOT_FOUND,
     `Email not found. It may have been deleted, or the id belongs to a different mailbox. (${response.error.message})`,
-    { retryable: false, suggestions: ["Use an 'id' value from teams_search_email results"] }));
+    { retryable: false, suggestions: ["Use an 'id' value from outlook_search_email results"] }));
 }

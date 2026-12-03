@@ -63,12 +63,12 @@ const toolsByName = new Map<string, RegistryEntry>(
 
 /** New tools stay unavailable in read-only mode until their effects are reviewed. */
 const readOnlyToolPolicy: Record<string, true | string | undefined> = {
-  teams_login: 'forceNew',
-  teams_status: true,
+  m365_login: 'forceNew',
+  m365_status: true,
   teams_search: true,
   teams_get_thread: 'markRead',
   teams_find_channel: true,
-  teams_search_email: true,
+  outlook_search_email: true,
   teams_get_email: true,
   teams_get_favorites: true,
   teams_get_sections: true,

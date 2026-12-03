@@ -51,20 +51,29 @@ export function positionalProp(tool: Tool): string | null {
   return requiredProps(tool).find(name => (props[name]?.type ?? 'string') === 'string') ?? null;
 }
 
+const COMMAND_ALIASES = [
+  ['login', 'm365_login'],
+  ['status', 'm365_status'],
+  ['email', 'outlook_search_email'],
+] as const;
+
 const normalise = (name: string): string => name.replace(/_/g, '').toLowerCase();
 
 /**
  * Resolves a typed command to a tool name.
  *
- * Tries, in order: the exact name, `teams_<cmd>`, `teams_search_<cmd>`,
- * `teams_get_<cmd>` (search first, so `email` stays teams_search_email), a unique `teams_<cmd>*` prefix, then a unique
- * substring match ignoring underscores. So `search`, `get_thread`, `thread`,
- * `send` and `markread` all land on the right tool.
+ * Tries the exact tool name and explicit CLI aliases first. Then tries the
+ * `teams_`, `teams_search_` and `teams_get_` prefixes, a unique `teams_<cmd>*`
+ * prefix match, and finally a unique substring match ignoring underscores.
  */
 export function resolveToolName(names: string[], command: string): string {
   const cmd = command.toLowerCase();
+  if (names.includes(cmd)) return cmd;
 
-  const exact = [cmd, `teams_${cmd}`, `teams_search_${cmd}`, `teams_get_${cmd}`]
+  const alias = COMMAND_ALIASES.find(([shortcut]) => shortcut === cmd)?.[1];
+  if (alias && names.includes(alias)) return alias;
+
+  const exact = [`teams_${cmd}`, `teams_search_${cmd}`, `teams_get_${cmd}`]
     .find(name => names.includes(name));
   if (exact) return exact;
 
@@ -84,6 +93,9 @@ export function resolveToolName(names: string[], command: string): string {
 
 /** The shortest form that still resolves back to this tool - used in help output. */
 export function shortName(names: string[], toolName: string): string {
+  const alias = COMMAND_ALIASES.find(([, name]) => name === toolName)?.[0];
+  if (alias && !names.includes(alias)) return alias;
+
   const candidates = [
     toolName.replace(/^teams_(get_|search_|list_|find_)?/, ''),
     toolName.replace(/^teams_/, ''),

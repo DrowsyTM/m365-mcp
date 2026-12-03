@@ -45,8 +45,8 @@ Outlook web client ID (`9199bf20-a13f-4107-85dc-02114787ef48`) provides two toke
 | `teams_get_shared_files` | Substrate | `GET /chats/{id}/messages` (attachments) | ✅* |
 | `teams_get_favorites` | CSA | `GET /me/chats?$select=viewpoint` (isPinned) | ✅ 200 |
 | `teams_get_unread` | chatsvc | `GET /me/chats` (viewpoint.lastMessageReadDateTime) | ✅ 200 |
-| `teams_login` | Browser | Same (Outlook SSO instead of Teams) | ✅ |
-| `teams_status` | Internal | Same (check Outlook tokens) | ✅ |
+| `m365_login` | Browser | Same (Outlook SSO instead of Teams) | ✅ |
+| `m365_status` | Internal | Same (check Outlook tokens) | ✅ |
 
 *Files: Graph returns messages with attachments; need to parse differently than Substrate AllFiles.
 

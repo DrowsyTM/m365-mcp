@@ -65,8 +65,8 @@ export function renderIndex(tools: Tool[], groups: Array<{ name: string; tools: 
 
   lines.push(
     '',
-    dim('Commands are tool names without the teams_/get_ prefix; any unambiguous'),
-    dim("abbreviation works. 'msteams login' first."),
+    dim('Use the command shown above or the full MCP tool name. Unambiguous'),
+    dim("abbreviations work. Run 'msteams login' to sign in."),
   );
   return lines.join('\n');
 }

@@ -111,7 +111,7 @@ async function handleGetMe(
       success: false,
       error: createError(
         ErrorCode.AUTH_REQUIRED,
-        'No valid session. Please use teams_login first.'
+        'No valid session. Please use m365_login first.'
       ),
     };
   }

@@ -77,13 +77,13 @@ function getDefaultSuggestions(code: ErrorCode): string[] {
   switch (code) {
     case ErrorCode.AUTH_REQUIRED:
     case ErrorCode.AUTH_EXPIRED:
-      return ['Call teams_login to authenticate', 'Check teams_status for available capabilities before retrying'];
+      return ['Call m365_login to authenticate', 'Check m365_status for available capabilities before retrying'];
     case ErrorCode.RATE_LIMITED:
       return ['Wait before retrying', 'Reduce request frequency'];
     case ErrorCode.AUTH_INTERACTION_REQUIRED:
       return [
         'Assignments is optional (education tenants only); all other Teams tools are unaffected',
-        'On an education account, open Assignments in Teams and complete any sign-in or consent prompt, then use teams_login to capture the updated session',
+        'On an education account, open Assignments in Teams and complete any sign-in or consent prompt, then use m365_login to capture the updated session',
       ];
     case ErrorCode.ACCESS_DENIED:
       return ['Check your access and required consent with the tenant administrator'];
@@ -92,15 +92,15 @@ function getDefaultSuggestions(code: ErrorCode): string[] {
     case ErrorCode.INVALID_INPUT:
       return ['Check the input parameters', 'Review the tool documentation'];
     case ErrorCode.API_ERROR:
-      return ['Retry the request', 'Check teams_status for system health'];
+      return ['Retry the request', 'Check m365_status for system health'];
     case ErrorCode.BROWSER_ERROR:
-      return ['Call teams_login to restart browser session'];
+      return ['Call m365_login to restart browser session'];
     case ErrorCode.NETWORK_ERROR:
       return ['Check network connectivity', 'Retry the request'];
     case ErrorCode.TIMEOUT:
       return ['Retry the request', 'Use smaller page sizes'];
     case ErrorCode.UNKNOWN:
-      return ['Check teams_status', 'Try teams_login if authentication issues'];
+      return ['Check m365_status', 'Try m365_login if authentication issues'];
   }
 }
 

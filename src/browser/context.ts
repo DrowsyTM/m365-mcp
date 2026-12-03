@@ -171,7 +171,7 @@ export async function saveAuthenticatedSession(context: BrowserContext, allowPar
   }
   const principal = resolveTeamsPrincipal(state);
   if (!principal || (!extractSubstrateToken(state) && !(allowPartial && extractSkypeSpacesToken(state)))) return false;
-  if (launch.identity && launch.identity !== principal.key) throw new Error('Browser account differs from the saved Teams account. Use teams_login with forceNew to switch accounts.');
+  if (launch.identity && launch.identity !== principal.key) throw new Error('Browser account differs from the saved Teams account. Use m365_login with forceNew to switch accounts.');
   writeSessionState({ ...state, browserProfile: launch.profile }, launch.revision, launch.identity && !allowPartial ? 'update' : 'replace');
   launch.discardOnClose = false;
   return true;

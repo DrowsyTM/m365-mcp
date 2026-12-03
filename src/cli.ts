@@ -107,7 +107,7 @@ async function run(argv: string[]): Promise<number> {
     }
 
     // Allow browser cleanup and the final core credential refresh to finish.
-    const timeout = name === 'teams_login' ? LOGIN_TIMEOUT_MS + 90_000 : undefined;
+    const timeout = name === 'm365_login' ? LOGIN_TIMEOUT_MS + 90_000 : undefined;
     const result = await client.callTool({ name, arguments: args }, undefined, { timeout });
     const payload = toolPayload(result);
     if (!payload) return result.isError ? 1 : 0;

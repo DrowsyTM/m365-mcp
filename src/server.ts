@@ -91,7 +91,10 @@ export class TeamsServer {
   // ───────────────────────────────────────────────────────────────────────────
 
   /** Auth tool names that should not trigger auto-login retry. */
-  private static readonly AUTH_TOOL_NAMES = new Set(['teams_login', 'teams_status']);
+  private static readonly AUTH_TOOL_NAMES: Record<string, true> = {
+    m365_login: true,
+    m365_status: true,
+  };
 
   private sessionChanged() {
     return this.formatError(createError(
@@ -222,7 +225,7 @@ export class TeamsServer {
       const { name, arguments: args = {} } = request.params;
 
       try {
-        const isAuthTool = TeamsServer.AUTH_TOOL_NAMES.has(name);
+        const isAuthTool = Object.hasOwn(TeamsServer.AUTH_TOOL_NAMES, name);
         const execute = async (identity: string | null) => {
           const result = await invokeTool(name, args);
           const readOnly = isReadOnlyToolCall(name, args);

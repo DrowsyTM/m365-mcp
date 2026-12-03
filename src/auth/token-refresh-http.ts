@@ -510,7 +510,7 @@ export async function refreshTokensViaHttp(resource: 'core' | OnDemandResource =
     return err(createError(
       ErrorCode.AUTH_REQUIRED,
       'No session state found. Browser login is required for first authentication.',
-      { suggestions: ['Call teams_login to authenticate via browser'] }
+      { suggestions: ['Call m365_login to authenticate via browser'] }
     ));
   }
 
@@ -520,7 +520,7 @@ export async function refreshTokensViaHttp(resource: 'core' | OnDemandResource =
     return err(createError(
       ErrorCode.AUTH_REQUIRED,
       'No MSAL refresh token found for the current Teams account (refreshToken: false). Browser login is required.',
-      { suggestions: ['Call teams_login to authenticate via browser'] }
+      { suggestions: ['Call m365_login to authenticate via browser'] }
     ));
   }
 

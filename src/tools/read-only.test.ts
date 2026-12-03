@@ -79,10 +79,39 @@ async function withClient(readOnly: boolean, run: (client: Client) => Promise<vo
   }
 }
 
+it.each([
+  { mode: 'full', readOnly: false },
+  { mode: 'read-only', readOnly: true },
+])('exposes only the canonical session and mail search names in $mode mode', ({ readOnly }) => withClient(readOnly, async client => {
+  const { tools } = await client.listTools();
+  const names = tools.map(tool => tool.name);
+  expect(names).toEqual(expect.arrayContaining(['m365_login', 'm365_status', 'outlook_search_email']));
+  for (const [name, args] of [
+    ['teams_login', {}],
+    ['teams_status', {}],
+    ['teams_search_email', { query: 'Fixture subject' }],
+  ] as const) {
+    expect(names).not.toContain(name);
+    const response = await client.callTool({ name, arguments: args });
+    expect(response).toMatchObject({ isError: true, content: [{
+      text: expect.stringContaining(`Unknown tool: ${name}`),
+    }] });
+  }
+
+  const login = await client.callTool({ name: 'm365_login' });
+  expect(login.content).toMatchObject([{ text: expect.stringContaining('Already authenticated.') }]);
+  const status = await client.callTool({ name: 'm365_status' });
+  expect(status.content).toMatchObject([{ text: expect.stringContaining('"available": true') }]);
+  const invalidSearch = await client.callTool({ name: 'outlook_search_email' });
+  expect(invalidSearch).toMatchObject({ isError: true, content: [{
+    text: expect.stringContaining('"errorCode": "INVALID_INPUT"'),
+  }] });
+}));
+
 it('leaves write tools, discovery schemas, and mark-as-read available by default', () => withClient(false, async client => {
   const { tools } = await client.listTools();
   expect(tools.map(tool => tool.name)).toEqual(expect.arrayContaining(writeTools));
-  for (const [name, flag] of [['teams_get_thread', 'markRead'], ['teams_login', 'forceNew']]) {
+  for (const [name, flag] of [['teams_get_thread', 'markRead'], ['m365_login', 'forceNew']]) {
     const prop = tools.find(tool => tool.name === name)?.inputSchema.properties?.[flag];
     expect(prop).toMatchObject({ type: 'boolean' });
     expect(prop).not.toHaveProperty('const');
@@ -90,6 +119,12 @@ it('leaves write tools, discovery schemas, and mark-as-read available by default
   const response = await client.callTool({ name: 'teams_get_thread', arguments: { conversationId, markRead: true } });
   expect(response.content).toMatchObject([{ text: expect.stringContaining('"markedAsRead": true') }]);
   expect(markAsRead).toHaveBeenCalledWith(conversationId, message.id);
+
+  const forcedLogin = await client.callTool({ name: 'm365_login', arguments: { forceNew: true } });
+  expect(forcedLogin).toMatchObject({ isError: true, content: [{
+    text: expect.stringContaining('Browser must not open in this test'),
+  }] });
+  expect(clearAllLocalData).toHaveBeenCalledOnce();
 }));
 
 it('hides write tools and denies direct MCP calls to them', () => withClient(true, async client => {
@@ -103,13 +138,13 @@ it('hides write tools and denies direct MCP calls to them', () => withClient(tru
   }
 }));
 
-it('blocks the two write options before their handlers but still reads threads and accepts ordinary login', () => withClient(true, async client => {
+it('blocks the two write options before their handlers but still reads threads', () => withClient(true, async client => {
   const { tools } = await client.listTools();
   expect(tools.find(tool => tool.name === 'teams_get_thread')?.inputSchema.properties?.markRead).toMatchObject({ const: false });
-  expect(tools.find(tool => tool.name === 'teams_login')?.inputSchema.properties?.forceNew).toMatchObject({ const: false });
+  expect(tools.find(tool => tool.name === 'm365_login')?.inputSchema.properties?.forceNew).toMatchObject({ const: false });
   for (const [name, args] of [
     ['teams_get_thread', { conversationId, markRead: true }],
-    ['teams_login', { forceNew: true }],
+    ['m365_login', { forceNew: true }],
   ] as const) {
     const response = await client.callTool({ name, arguments: args });
     expect(response).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('"errorCode": "ACCESS_DENIED"') }] });
@@ -120,10 +155,6 @@ it('blocks the two write options before their handlers but still reads threads a
   const thread = await client.callTool({ name: 'teams_get_thread', arguments: { conversationId, markRead: false } });
   expect(thread.content).toMatchObject([{ text: expect.stringContaining('"content": "Hello"') }]);
   expect(markAsRead).not.toHaveBeenCalled();
-  const login = await client.callTool({ name: 'teams_login' });
-  expect(login.content).toMatchObject([{ text: expect.stringContaining('Already authenticated.') }]);
-  const status = await client.callTool({ name: 'teams_status' });
-  expect(status.content).toMatchObject([{ text: expect.stringContaining('"available": true') }]);
   const missingInput = await client.callTool({ name: 'teams_get_thread' });
   expect(missingInput).toMatchObject({
     isError: true,

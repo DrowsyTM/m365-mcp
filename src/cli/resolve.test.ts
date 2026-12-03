@@ -15,7 +15,7 @@ import {
   resolveToolName,
   shortName,
 } from './resolve.js';
-import { firstSentence } from './help.js';
+import { firstSentence, renderToolHelp } from './help.js';
 
 const tools = getToolDefinitions();
 const names = tools.map(tool => tool.name);
@@ -40,10 +40,28 @@ describe('resolveToolName', () => {
     ['assignment', 'teams_get_assignment'],
     ['assignments', 'teams_list_assignments'],
     ['SEARCH', 'teams_search'],
-    ['email', 'teams_search_email'],
+    ['m365_login', 'm365_login'],
+    ['m365_status', 'm365_status'],
+    ['outlook_search_email', 'outlook_search_email'],
+    ['login', 'm365_login'],
+    ['status', 'm365_status'],
+    ['email', 'outlook_search_email'],
+    ['search_email', 'outlook_search_email'],
     ['get_email', 'teams_get_email'],
   ])('resolves %s', (command, expected) => {
     expect(resolveToolName(names, command)).toBe(expected);
+  });
+
+  it('prefers an exact tool name over its CLI alias', () => {
+    expect(resolveToolName([...names, 'email'], 'email')).toBe('email');
+  });
+
+  it.each([
+    ['m365_login', 'login'],
+    ['m365_status', 'status'],
+    ['outlook_search_email', 'email'],
+  ])('shows the CLI shortcut for %s in help', (name, shortcut) => {
+    expect(renderToolHelp(names, tool(name))).toMatch(new RegExp(`^  msteams ${shortcut}\\b`, 'm'));
   });
 
   it('rejects an unknown command', () => {

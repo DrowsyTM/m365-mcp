@@ -45,7 +45,7 @@ export const LoginInputSchema = z.object({
 // ─────────────────────────────────────────────────────────────────────────────
 
 const loginToolDefinition: Tool = {
-  name: 'teams_login',
+  name: 'm365_login',
   description: 'Trigger manual login flow for Microsoft Teams. Use this if the session has expired or you need to switch accounts.',
   inputSchema: {
     type: 'object',
@@ -59,7 +59,7 @@ const loginToolDefinition: Tool = {
 };
 
 const statusToolDefinition: Tool = {
-  name: 'teams_status',
+  name: 'm365_status',
   description: 'Check credential availability for each core Teams capability. session.exists reports whether a saved session is present.',
   inputSchema: {
     type: 'object',

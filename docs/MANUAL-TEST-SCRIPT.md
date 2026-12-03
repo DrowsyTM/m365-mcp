@@ -11,16 +11,16 @@ This is a test script for verifying all MCP tools work correctly before release.
 ### Authentication & Status
 | Tool | Purpose |
 |------|---------|
-| `teams_status` | Check authentication status and token expiry |
+| `m365_status` | Check authentication status and token expiry |
 | `teams_get_me` | Get your profile (email, name, ID) |
-| `teams_login` | Trigger manual login if session expired |
+| `m365_login` | Trigger manual login if session expired |
 
 ### Search & Discovery
 | Tool | Purpose |
 |------|---------|
 | `teams_search` | Search Teams messages with query operators |
-| `teams_search_email` | Search emails in your mailbox (same auth as Teams) |
-| `teams_get_email` | Read a full email (body, recipients, attachments) by id from teams_search_email |
+| `outlook_search_email` | Search emails in your mailbox (same auth as Teams) |
+| `teams_get_email` | Read a full email (body, recipients, attachments) by id from outlook_search_email |
 | `teams_find_channel` | Find channels by name (your teams + org-wide) |
 | `teams_search_people` | Search for people by name or email |
 | `teams_get_frequent_contacts` | Get frequently contacted people (for name resolution) |
@@ -193,9 +193,9 @@ When reading channel messages with `teams_get_thread`:
 
 ### Search emails
 ```
-1. teams_search_email query="from:sarah@company.com" → search emails from a person
-2. teams_search_email query="subject:budget sent:>=2026-01-15" → search by subject and date
-3. teams_search_email query="hasattachment:true is:unread" → unread emails with attachments
+1. outlook_search_email query="from:sarah@company.com" → search emails from a person
+2. outlook_search_email query="subject:budget sent:>=2026-01-15" → search by subject and date
+3. outlook_search_email query="hasattachment:true is:unread" → unread emails with attachments
 4. teams_get_email id="<an id from the results>" → full body (plain text), all recipients, attachment list
 ```
 Returns: subject, sender, recipients, preview, read status, importance, attachments, and pagination.
@@ -248,7 +248,7 @@ Only confirm `submit`/`unsubmit` against a test assignment you own: they change 
 |------------|---------|
 | Save message | Only works on root messages, not thread replies |
 | Unread on channels | May fail ACL check; works reliably for chats/meetings |
-| Token expiry | Tokens last ~1 hour; call `teams_login` to refresh |
+| Token expiry | Tokens last ~1 hour; call `m365_login` to refresh |
 | Assignments | Education tenants only; failures never affect other tools. Submit/unsubmit change real schoolwork: re-submitting records a new hand-in date |
 
 ---

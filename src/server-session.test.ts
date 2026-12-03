@@ -177,7 +177,7 @@ describe('MCP auth recovery for an in-flight send', () => {
     expect(requireMessageAuth()).toMatchObject({ ok: false, error: { code: 'AUTH_REQUIRED' } });
     expect(requireCsaAuth()).toMatchObject({ ok: true, value: { csaToken: token } });
     expect(requireSkypeSpacesAuth()).toMatchObject({ ok: true, value: { spacesToken: token } });
-    const result = await callTool('teams_status', {});
+    const result = await callTool('m365_status', {});
     expect(result.content).toMatchObject([{ text: expect.stringMatching(
       /"messaging":\s*\{\s*"available": false[\s\S]*"favorites":\s*\{\s*"available": true[\s\S]*"calendar":\s*\{\s*"available": true/,
     ) }]);
@@ -228,7 +228,7 @@ describe('MCP auth recovery for an in-flight send', () => {
       return stall ? stalledResponse(200, init.signal) : Response.json({ EntitySets: [] });
     });
     vi.stubGlobal('fetch', fetch);
-    const result = callTool('teams_search_email', { query: 'Fixture subject' });
+    const result = callTool('outlook_search_email', { query: 'Fixture subject' });
     await dispatched;
     await vi.advanceTimersByTimeAsync(35_000);
     expect(await result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('AUTH_INTERACTION_REQUIRED') }] });

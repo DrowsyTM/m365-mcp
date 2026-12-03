@@ -45,7 +45,7 @@ function sessionMissingCsaToken(): void {
   vi.mocked(extractCsaToken).mockReturnValue(null);
 }
 
-describe('teams_login core credential top-up', () => {
+describe('m365_login core credential top-up', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(refreshTokensViaHttp).mockResolvedValue({ ok: true, value: undefined });

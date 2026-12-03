@@ -51,7 +51,7 @@ describe('searchEmails', () => {
         Total: 99, MoreResultsAvailable: false, Results: [unreadEmail('second')],
       }));
 
-    const first = await invokeTool('teams_search_email', { query, size: 2 });
+    const first = await invokeTool('outlook_search_email', { query, size: 2 });
     expect(first).toMatchObject({
       success: true, data: { results: [{ id: 'first', isRead: false }], pagination: { hasMore: true, nextFrom: 2 } },
     });
@@ -61,7 +61,7 @@ describe('searchEmails', () => {
       throw new Error('Missing email continuation');
     }
     const { nextFrom } = pagination;
-    const second = await invokeTool('teams_search_email', { query, size: 2, from: nextFrom });
+    const second = await invokeTool('outlook_search_email', { query, size: 2, from: nextFrom });
     expect(second).toMatchObject({
       success: true, data: { results: [{ id: 'second', isRead: false }], pagination: { hasMore: false, total: 3 } },
     });
@@ -76,7 +76,7 @@ describe('searchEmails', () => {
       Total: 99, MoreResultsAvailable: false,
       Results: [emailSearchResult, emailSearchResultCalendarResponse, emailSearchResult],
     }));
-    expect(await invokeTool('teams_search_email', { query: 'is:read', maxResults: 1 })).toMatchObject({
+    expect(await invokeTool('outlook_search_email', { query: 'is:read', maxResults: 1 })).toMatchObject({
       success: true, data: { pagination: { returned: 1, hasMore: true, nextFrom: 2, total: 3 } },
     });
   });
@@ -85,13 +85,13 @@ describe('searchEmails', () => {
     mockHttp.mockResolvedValue(substrateResponse({
       Total: 99, MoreResultsAvailable: true, Results: [emailSearchResultCalendarResponse],
     }));
-    expect(await invokeTool('teams_search_email', { query: 'is:read', size: 1 })).toMatchObject({
+    expect(await invokeTool('outlook_search_email', { query: 'is:read', size: 1 })).toMatchObject({
       success: true, data: { results: [], pagination: { returned: 0, hasMore: true, nextFrom: 1 } },
     });
   });
 
   it.each([0, -1, 1.5])('rejects an invalid maxResults before fetching: %d', async maxResults => {
-    expect(await invokeTool('teams_search_email', { query: 'is:read', maxResults })).toMatchObject({
+    expect(await invokeTool('outlook_search_email', { query: 'is:read', maxResults })).toMatchObject({
       success: false, error: { code: 'INVALID_INPUT' },
     });
     expect(mockHttp).not.toHaveBeenCalled();
