@@ -30,8 +30,8 @@ A fork of [msteams-mcp](https://github.com/m0nkmaster/msteams-mcp). Search Teams
 ### Build the fork
 
 ```bash
-git clone https://github.com/DrowsyTM/msteams-mcp.git
-cd msteams-mcp
+git clone https://github.com/DrowsyTM/m365-mcp.git
+cd m365-mcp
 npm ci
 npm run build
 ```
@@ -45,7 +45,7 @@ Point your MCP client at the fork's build. The upstream `msteams-mcp` npm packag
   "mcpServers": {
     "teams": {
       "command": "node",
-      "args": ["/absolute/path/to/msteams-mcp/dist/index.js"]
+      "args": ["/absolute/path/to/m365-mcp/dist/index.js"]
     }
   }
 }
