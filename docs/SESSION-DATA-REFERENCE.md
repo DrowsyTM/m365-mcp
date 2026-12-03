@@ -248,12 +248,7 @@ const simpleMatch = middleTierUrl.match(/\/api\/mt\/([a-z]+)$/);
 
 **Base URL extraction:**
 
-The Teams base URL (for GCC/GCC-High support) is extracted from any of the full URLs:
-
-```typescript
-const url = new URL(chatServiceAfd); // "https://teams.microsoft.com/api/chatsvc/amer"
-const teamsBaseUrl = `${url.protocol}//${url.host}`; // "https://teams.microsoft.com"
-```
+`chatServiceAfd` supplies the base origin. Discovery URLs must use HTTPS on a known Teams host at its default port. Untrusted messaging URLs invalidate the discovery record; untrusted CSA and middle-tier URLs are treated as absent.
 
 ---
 
@@ -384,32 +379,7 @@ const teamsBaseUrl = `${url.protocol}//${url.host}`; // "https://teams.microsoft
 
 ### Finding the Right Origin
 
-Sessions may include both `teams.microsoft.com` and `teams.cloud.microsoft`.
-SubstrateSearch tokens (email/search) are often only on the cloud host after
-the New Teams migration — prefer that origin when a SubstrateSearch token is present.
-
-```typescript
-const TEAMS_ORIGINS = [
-  'https://teams.cloud.microsoft',
-  'https://teams.microsoft.com',
-  'https://teams.microsoft.us',
-  'https://dod.teams.microsoft.us',
-];
-
-function getTeamsOrigin(state: SessionState) {
-  // Prefer origin with SubstrateSearch token, then TEAMS_ORIGINS order
-  const withSubstrate = state.origins.find(/* has SubstrateSearch MSAL entry */);
-  if (withSubstrate) return withSubstrate;
-
-  for (const knownOrigin of TEAMS_ORIGINS) {
-    const origin = state.origins.find(o => o.origin === knownOrigin);
-    if (origin) return origin;
-  }
-  return state.origins.find(o =>
-    o.origin.includes('teams.microsoft') || o.origin.includes('teams.cloud')
-  ) ?? null;
-}
-```
+Only exact serialized origins from the [Teams host list](../src/constants.ts) are eligible. Among those, prefer an origin with a live Substrate token, then one with a stale token, then the configured host order. CSA tokens may be stored on a different trusted Teams origin after a host migration.
 
 ---
 

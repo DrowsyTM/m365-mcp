@@ -17,6 +17,7 @@ import {
 import { parseJwtProfile, type UserProfile } from '../utils/parsers.js';
 import { decodeJwtPayload } from '../utils/parsers-people.js';
 import { MRI_TYPE_PREFIX, ORGID_PREFIX, MRI_ORGID_PREFIX, ASSIGNMENTS_APP_ID, GRAPH_AUDIENCES } from '../constants.js';
+import { parseTrustedTeamsUrl, TEAMS_ORIGINS } from '../utils/teams-url.js';
 
 export { decodeJwtPayload };
 
@@ -248,6 +249,12 @@ export interface RegionConfig {
   teamsBaseUrl: string;
 }
 
+function parseDiscoveryEndpoint(value: unknown): URL | null {
+  if (typeof value !== 'string') return null;
+  const url = parseTrustedTeamsUrl(value);
+  return url && !/[?#]/.test(url.href) ? url : null;
+}
+
 /**
  * Extracts the user's region and partition from the Teams discovery config.
  * 
@@ -271,24 +278,15 @@ export function extractRegionConfig(state?: SessionState): RegionConfig | null {
     if (!item.name.includes('DISCOVER-REGION-GTM')) continue;
 
     try {
-      const data = JSON.parse(item.value) as { item?: Record<string, string> };
-      const middleTierUrl = data.item?.middleTier;
-      const chatServiceUrl = data.item?.chatServiceAfd;
-      const csaServiceUrl = data.item?.chatSvcAggAfd;
-      
-      if (!chatServiceUrl) continue;
-
-      // Extract Teams base URL from any of the URLs (chatServiceAfd is reliable)
-      let teamsBaseUrl = 'https://teams.microsoft.com'; // fallback
-      try {
-        const url = new URL(chatServiceUrl);
-        teamsBaseUrl = `${url.protocol}//${url.host}`;
-      } catch {
-        // Use fallback
-      }
+      const data = JSON.parse(item.value) as { item?: Record<string, unknown> };
+      const chatService = parseDiscoveryEndpoint(data.item?.chatServiceAfd);
+      if (!chatService) continue;
+      const teamsBaseUrl = chatService.origin;
+      const middleTier = parseDiscoveryEndpoint(data.item?.middleTier);
+      const csaService = parseDiscoveryEndpoint(data.item?.chatSvcAggAfd);
 
       // Extract region from chatServiceAfd (e.g., /api/chatsvc/amer or /api/chatsvc/uk)
-      const chatMatch = chatServiceUrl.match(/\/api\/chatsvc\/([a-z]+)$/);
+      const chatMatch = chatService.pathname.match(/^\/api\/chatsvc\/([a-z]+)$/);
       if (!chatMatch) continue;
       const region = chatMatch[1];
 
@@ -298,15 +296,15 @@ export function extractRegionConfig(state?: SessionState): RegionConfig | null {
       let regionPartition: string | undefined;
       let hasPartition = false;
       
-      if (middleTierUrl) {
-        const partitionMatch = middleTierUrl.match(/\/api\/mt\/part\/([a-z]+)-(\d+)$/);
+      if (middleTier) {
+        const partitionMatch = middleTier.pathname.match(/^\/api\/mt\/part\/([a-z]+)-(\d+)$/);
         if (partitionMatch) {
           hasPartition = true;
           partition = partitionMatch[2];
           regionPartition = `${partitionMatch[1]}-${partition}`;
         } else {
           // Non-partitioned format: /api/mt/emea
-          const simpleMatch = middleTierUrl.match(/\/api\/mt\/([a-z]+)$/);
+          const simpleMatch = middleTier.pathname.match(/^\/api\/mt\/([a-z]+)$/);
           if (simpleMatch) {
             // No partition - calendar API uses non-partitioned URL
             regionPartition = simpleMatch[1];
@@ -319,9 +317,9 @@ export function extractRegionConfig(state?: SessionState): RegionConfig | null {
         partition: partition ?? '',
         regionPartition: regionPartition ?? region,
         hasPartition,
-        middleTierUrl: middleTierUrl ?? '',
-        chatServiceUrl,
-        csaServiceUrl: csaServiceUrl ?? `${teamsBaseUrl}/api/csa/${region}`,
+        middleTierUrl: middleTier?.href ?? '',
+        chatServiceUrl: chatService.href,
+        csaServiceUrl: csaService?.href ?? `${teamsBaseUrl}/api/csa/${region}`,
         teamsBaseUrl,
       };
     } catch {
@@ -425,13 +423,14 @@ function extractMriFromAuthToken(token: string): string | null {
 
 /**
  * Extracts the CSA token for the conversationFolders API.
- * This searches all origins, not just teams.microsoft.com.
+ * The token may be cached on another trusted Teams origin after a host migration.
  */
 export function extractCsaToken(state?: SessionState): string | null {
   const sessionState = state ?? readSessionState();
   if (!sessionState) return null;
 
   for (const origin of sessionState.origins ?? []) {
+    if (!TEAMS_ORIGINS.includes(origin.origin)) continue;
     for (const item of origin.localStorage ?? []) {
       // Skip temporary entries, look for chatsvcagg tokens
       if (item.name.startsWith('tmp.')) continue;

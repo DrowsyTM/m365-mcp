@@ -8,10 +8,10 @@ import { saveAuthenticatedSession } from './context.js';
 import {
   OVERLAY_STEP_PAUSE_MS,
   OVERLAY_COMPLETE_PAUSE_MS,
-  TEAMS_HOSTS,
   LOGIN_TIMEOUT_MS,
 } from '../constants.js';
 import * as logger from '../utils/logger.js';
+import { parseTrustedTeamsUrl } from '../utils/teams-url.js';
 
 /**
  * Default Teams URL for initial login.
@@ -181,12 +181,7 @@ async function showLoginProgress(
  * Checks if a URL is a Teams domain.
  */
 export function isTeamsUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'https:' && TEAMS_HOSTS.includes(parsed.host);
-  } catch {
-    return false;
-  }
+  return parseTrustedTeamsUrl(url) !== null;
 }
 
 /** The profile reached Teams, but silent SSO did not produce usable credentials. */

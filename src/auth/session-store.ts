@@ -16,8 +16,9 @@ import * as path from 'path';
 import { encrypt, decrypt } from './crypto.js';
 import { decodeJwtPayload } from '../utils/parsers-people.js';
 import { decryptStorageState } from './msal-cache-crypto.js';
-import { SESSION_EXPIRY_HOURS, TEAMS_HOSTS } from '../constants.js';
+import { SESSION_EXPIRY_HOURS } from '../constants.js';
 import * as log from '../utils/logger.js';
+import { TEAMS_ORIGINS } from '../utils/teams-url.js';
 
 /**
  * User-specific config directory for teams-mcp-server.
@@ -182,12 +183,6 @@ export function clearTokenCache(): void {
     fs.unlinkSync(TOKEN_CACHE_PATH);
   }
 }
-
-/**
- * Known Teams origins (personal, commercial and government).
- * Used to find the correct origin in session state.
- */
-const TEAMS_ORIGINS = TEAMS_HOSTS.map(host => `https://${host}`);
 
 /**
  * Returns true if localStorage has a SubstrateSearch MSAL token entry.

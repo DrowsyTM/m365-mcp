@@ -25,6 +25,13 @@ describe('isTeamsUrl', () => {
   it('matches on the host, whatever path the app has routed to', () => {
     expect(isTeamsUrl('https://teams.microsoft.com/v2/#/conversations/19:abc@thread.tacv2')).toBe(true);
   });
+
+  it('requires HTTPS without credentials at the default port', () => {
+    expect(isTeamsUrl('https://test:placeholder@teams.microsoft.com/v2/')).toBe(false);
+    expect(isTeamsUrl('https://teams.microsoft.com:444/v2/')).toBe(false);
+    expect(isTeamsUrl('blob:https://teams.microsoft.com/id')).toBe(false);
+    expect(isTeamsUrl('https://teams.microsoft.com:443/v2/')).toBe(true);
+  });
 });
 
 describe('ensureAuthenticated', () => {
