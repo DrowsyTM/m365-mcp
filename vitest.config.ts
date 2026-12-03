@@ -4,6 +4,7 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
+    env: { TEAMS_MCP_READ_ONLY: 'false' },
     include: ['src/**/*.test.ts'],
     coverage: {
       provider: 'v8',

@@ -75,28 +75,34 @@ async function run(argv: string[]): Promise<number> {
   const { client, cleanup } = await connect();
   try {
     const { tools } = await client.listTools();
-    const names = tools.map(tool => tool.name);
+    const names = toolCategories.flatMap(group => group.tools);
+    const availableTool = (command: string): Tool => {
+      const name = resolveToolName(names, command);
+      const tool = tools.find(t => t.name === name);
+      if (!tool) throw new UsageError(`Command '${command}' is unavailable in read-only mode.`);
+      return tool;
+    };
 
     // Help: bare invocation, `help`, `help <command>` or `<command> --help`.
     const wantsHelp = command === null || command === 'help';
     if (wantsHelp) {
       const target = rest.find(arg => !arg.startsWith('-'));
-      const tool = target ? tools.find(t => t.name === resolveToolName(names, target)) : undefined;
+      const tool = target ? availableTool(target) : undefined;
       if (rest.includes('--json')) {
         console.log(JSON.stringify(tool ?? { tools }, null, 2));
       } else {
-        console.log(tool ? renderToolHelp(tools, tool) : renderIndex(tools, toolCategories, pkg.version));
+        console.log(tool ? renderToolHelp(names, tool) : renderIndex(tools, toolCategories, pkg.version));
       }
       return 0;
     }
 
-    const name = resolveToolName(names, command);
-    const tool = tools.find(t => t.name === name) as Tool;
+    const tool = availableTool(command);
+    const name = tool.name;
     const label = shortName(names, name);
     const { args, json, help } = parseToolArgs(tool, rest, label);
 
     if (help) {
-      console.log(renderToolHelp(tools, tool));
+      console.log(renderToolHelp(names, tool));
       return 0;
     }
 

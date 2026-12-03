@@ -25,7 +25,7 @@ const getTagsDefinition: Tool = {
   name: 'teams_get_tags',
   description: `Get tags for a Teams team. Returns tag IDs, display names, and member counts. Use the teamId from teams_find_channel results. Optionally filter by name with the query parameter.
 
-To @mention a tag in a message, use the tag MRI format: @[TagName](tag:{tagId}). Example: after finding tag "engineering" with id "abc123", use @[engineering](tag:abc123) in teams_send_message content.`,
+To @mention a tag when composing a message, use the tag MRI format: @[TagName](tag:{tagId}). Example: for tag "engineering" with id "abc123", use @[engineering](tag:abc123).`,
   inputSchema: {
     type: 'object' as const,
     properties: {
@@ -72,7 +72,7 @@ async function handleGetTags(
         mentionSyntax: `@[${t.displayName}](tag:${t.id})`,
       })),
       ...(input.query ? { query: input.query } : {}),
-      note: 'Use the mentionSyntax value in teams_send_message content to @mention a tag.',
+      note: 'The mentionSyntax value is for composing messages that @mention a tag.',
     };
   });
 }

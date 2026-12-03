@@ -276,7 +276,7 @@ const unsaveMessageToolDefinition: Tool = {
 
 const getChatToolDefinition: Tool = {
   name: 'teams_get_chat',
-  description: 'Get the conversation ID for a 1:1 chat with a person. Use this to start a new chat or find an existing one. The conversation ID can then be used with teams_send_message to send messages.',
+  description: 'Get the conversation ID for a 1:1 chat with a person. Computing the ID does not start a new chat. Use it with teams_get_thread to read an existing conversation or with teams_send_message if that tool is available.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -518,7 +518,7 @@ const getMessageToolDefinition: Tool = {
 
 const listChatsToolDefinition: Tool = {
   name: 'teams_list_chats',
-  description: 'List the user\'s recent conversations (1:1 chats, group chats, meetings and channels), newest activity first. Returns conversationId, chatType (oneOnOne/group/meeting/channel), topic, and a preview of the last message (sender, time, text). Use the returned conversationId with teams_get_thread to read messages or teams_send_message to reply. This is the fastest way to discover active chat IDs without a search.',
+  description: 'List the user\'s recent conversations (1:1 chats, group chats, meetings and channels), newest activity first. Returns conversationId, chatType (oneOnOne/group/meeting/channel), topic, and a preview of the last message (sender, time, text). Use the returned conversationId with teams_get_thread to read messages. This is the fastest way to discover active chat IDs without a search.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -532,7 +532,7 @@ const listChatsToolDefinition: Tool = {
 
 const waitForReplyToolDefinition: Tool = {
   name: 'teams_wait_for_reply',
-  description: 'Block until a new message arrives in a conversation, then return only the new messages. Polls server-side so you make one tool call instead of repeatedly reading the thread. Read-only and idempotent: it never posts (pair it with teams_send_message), and re-running with after=nextAfter resumes from the same point. The block is capped (~110s) to stay under client timeouts; on timeout it returns timedOut=true with nextAfter — just call again to keep waiting. By default the baseline is your most recent message, so after a teams_send_message you can call this with no "after" to wait for the reply.',
+  description: 'Block until a new message arrives in a conversation, then return only the new messages. Polls server-side so you make one tool call instead of repeatedly reading the thread. Read-only and idempotent: it never posts, and re-running with after=nextAfter resumes from the same point. The block is capped (~110s) to stay under client timeouts; on timeout it returns timedOut=true with nextAfter — just call again to keep waiting. By default the baseline is your most recent message, including messages you sent in Teams.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -751,7 +751,7 @@ async function handleGetChat(
       conversationId: result.value.conversationId,
       otherUserId: result.value.otherUserId,
       currentUserId: result.value.currentUserId,
-      note: 'Use this conversationId with teams_send_message to send a message. The conversation is created automatically when the first message is sent.',
+      note: 'Use this conversationId with teams_get_thread to read an existing chat. Computing the ID does not create a chat.',
     },
   };
 }

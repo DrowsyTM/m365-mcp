@@ -35,7 +35,7 @@ export const DownloadFileInputSchema = z.object({
 
 const getSharedFilesToolDefinition: Tool = {
   name: 'teams_get_shared_files',
-  description: 'Get files and links shared in a Teams conversation. Returns file names, URLs, extensions, sizes, and who shared them. Works for channels, group chats, 1:1 chats, and meeting chats. Use the conversationId from other tools (teams_get_favorites, teams_search, teams_find_channel, teams_get_chat). Supports pagination via skipToken for conversations with many files. To save the contents of a File item locally, pass its webUrl to teams_download_file.',
+  description: 'Get files and links shared in a Teams conversation. Returns file names, URLs, extensions, sizes, and who shared them. Works for channels, group chats, 1:1 chats, and meeting chats. Use the conversationId from other tools (teams_get_favorites, teams_search, teams_find_channel, teams_get_chat). Supports pagination via skipToken for conversations with many files. If teams_download_file is available, it can save a File item locally using its webUrl.',
   inputSchema: {
     type: 'object',
     properties: {

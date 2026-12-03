@@ -106,6 +106,26 @@ npx playwright install firefox
 
 `TEAMS_BROWSER` also accepts `chrome` and `msedge`.
 
+### Read-only mode
+
+Build [this fork](https://github.com/DrowsyTM/msteams-mcp) with `npm install && npm run build`. The upstream `npx -y msteams-mcp@latest` package does not support this setting. Point your MCP client at the fork's build and restart the server:
+
+```json
+{
+  "mcpServers": {
+    "teams": {
+      "command": "node",
+      "args": ["/path/to/fork/dist/index.js"],
+      "env": { "TEAMS_MCP_READ_ONLY": "true" }
+    }
+  }
+}
+```
+
+For the CLI, export `TEAMS_MCP_READ_ONLY=true` or set it for each invocation, e.g. `TEAMS_MCP_READ_ONLY=true node dist/cli.js help`.
+
+This mode blocks actions such as sending or editing messages, changing read status, and downloading files to the server's disk. Normal sign-in and token refresh still work. Thread reads cannot use `markRead: true`, and `teams_login` cannot use `forceNew: true`. The mode does not change your Microsoft account's permissions or OAuth scopes. Leave the variable unset to keep the full tool set.
+
 ### CLI
 
 The same functionality is also available as a standalone command-line tool, `msteams`. This is useful when you want Teams from a shell or script instead of an MCP client.

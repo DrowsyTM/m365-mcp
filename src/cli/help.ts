@@ -37,9 +37,9 @@ function aliasesFor(prop: string): string[] {
 
 /** The one-screen command index. */
 export function renderIndex(tools: Tool[], groups: Array<{ name: string; tools: string[] }>, version: string): string {
-  const names = tools.map(tool => tool.name);
+  const names = groups.flatMap(group => group.tools);
   const byName = new Map(tools.map(tool => [tool.name, tool]));
-  const labels = new Map(names.map(name => [name, shortName(names, name)]));
+  const labels = new Map(tools.map(({ name }) => [name, shortName(names, name)]));
   const column = Math.min(22, Math.max(...[...labels.values()].map(label => label.length)) + 2);
 
   const lines: string[] = [
@@ -66,14 +66,13 @@ export function renderIndex(tools: Tool[], groups: Array<{ name: string; tools: 
   lines.push(
     '',
     dim('Commands are tool names without the teams_/get_ prefix; any unambiguous'),
-    dim("abbreviation works (send -> send_message). 'msteams login' first."),
+    dim("abbreviation works. 'msteams login' first."),
   );
   return lines.join('\n');
 }
 
 /** Detail for one command: what it does, how to call it, every flag. */
-export function renderToolHelp(tools: Tool[], tool: Tool): string {
-  const names = tools.map(t => t.name);
+export function renderToolHelp(names: string[], tool: Tool): string {
   const label = shortName(names, tool.name);
   const props = schemaProps(tool);
   const required = new Set(requiredProps(tool));

@@ -61,21 +61,85 @@ const toolsByName = new Map<string, RegistryEntry>(
   allTools.map(tool => [tool.definition.name, tool])
 );
 
+/** New tools stay unavailable in read-only mode until their effects are reviewed. */
+const readOnlyToolPolicy: Record<string, true | string | undefined> = {
+  teams_login: 'forceNew',
+  teams_status: true,
+  teams_search: true,
+  teams_get_thread: 'markRead',
+  teams_find_channel: true,
+  teams_search_email: true,
+  teams_get_email: true,
+  teams_get_favorites: true,
+  teams_get_sections: true,
+  teams_get_chat: true,
+  teams_get_unread: true,
+  teams_get_activity: true,
+  teams_search_emoji: true,
+  teams_get_saved_messages: true,
+  teams_get_followed_threads: true,
+  teams_get_message: true,
+  teams_list_chats: true,
+  teams_wait_for_reply: true,
+  teams_get_new_messages: true,
+  teams_get_me: true,
+  teams_search_people: true,
+  teams_get_frequent_contacts: true,
+  teams_get_person: true,
+  teams_get_meetings: true,
+  teams_get_transcript: true,
+  teams_get_shared_files: true,
+  teams_get_tags: true,
+  teams_list_assignments: true,
+  teams_get_assignment: true,
+};
+
+function isReadOnlyMode(): boolean {
+  return process.env.TEAMS_MCP_READ_ONLY === 'true';
+}
+
+function readOnlyError(message: string): ToolResult {
+  return {
+    success: false,
+    error: createError(ErrorCode.ACCESS_DENIED, message, { suggestions: [] }),
+  };
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Public API
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Gets all tool definitions for MCP ListTools.
+ * Gets the available tool definitions for MCP ListTools.
  */
 export function getToolDefinitions(): Tool[] {
-  return allTools.map(tool => tool.definition);
+  if (!isReadOnlyMode()) return allTools.map(tool => tool.definition);
+
+  const definitions: Tool[] = [];
+  for (const { definition } of allTools) {
+    if (!Object.hasOwn(readOnlyToolPolicy, definition.name)) continue;
+
+    const flag = readOnlyToolPolicy[definition.name];
+    definitions.push(typeof flag !== 'string' ? definition : {
+      ...definition,
+      description: `${definition.description} In read-only mode, ${flag} must be false.`,
+      inputSchema: {
+        ...definition.inputSchema,
+        properties: {
+          ...definition.inputSchema.properties,
+          [flag]: { type: 'boolean', const: false, description: 'Disabled in read-only mode. Omit or set to false.' },
+        },
+      },
+    });
+  }
+  return definitions;
 }
 
 /**
  * Gets a tool by name.
  */
 export function getTool(name: string): RegistryEntry | undefined {
+  if (isReadOnlyMode() && !Object.hasOwn(readOnlyToolPolicy, name)) return undefined;
   return toolsByName.get(name);
 }
 
@@ -83,9 +147,12 @@ export function getTool(name: string): RegistryEntry | undefined {
  * Invokes a tool by name with the given arguments.
  */
 export async function invokeTool(name: string, args: unknown): Promise<ToolResult> {
-  const tool = toolsByName.get(name);
+  const tool = getTool(name);
   
   if (!tool) {
+    if (toolsByName.has(name)) {
+      return readOnlyError(`${name} is disabled in read-only mode.`);
+    }
     return {
       success: false,
       error: createError(ErrorCode.INVALID_INPUT, `Unknown tool: ${name}`, { retryable: false }),
@@ -101,6 +168,11 @@ export async function invokeTool(name: string, args: unknown): Promise<ToolResul
     };
   }
 
+  const flag = isReadOnlyMode() ? readOnlyToolPolicy[name] : undefined;
+  if (typeof flag === 'string' && parseResult.data[flag] === true) {
+    return readOnlyError(`${name} cannot be called with ${flag}: true in read-only mode.`);
+  }
+
   // Invoke handler
   return tool.handler(parseResult.data);
 }
@@ -109,5 +181,5 @@ export async function invokeTool(name: string, args: unknown): Promise<ToolResul
  * Checks if a tool exists.
  */
 export function hasTool(name: string): boolean {
-  return toolsByName.has(name);
+  return getTool(name) !== undefined;
 }
