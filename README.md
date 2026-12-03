@@ -1,23 +1,17 @@
-# Microsoft Teams MCP Server & CLI
+# M365 MCP — Teams, Outlook email, and calendar
 
-[![CI](https://github.com/m0nkmaster/msteams-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/m0nkmaster/msteams-mcp/actions/workflows/ci.yml)
-[![npm version](https://img.shields.io/npm/v/msteams-mcp.svg)](https://www.npmjs.com/package/msteams-mcp)
-[![npm downloads](https://img.shields.io/npm/dm/msteams-mcp.svg)](https://www.npmjs.com/package/msteams-mcp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org/)
+[![Node.js runtime](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org/)
 
-Give AI access to Microsoft Teams easily with your standard Teams login. 
-
-> ### No Azure setup, app registration, Graph permissions or IT support required.
-Search messages and email, catch up on unread chats, read threads, send replies, retrieve meeting transcripts and more.
+A fork of [msteams-mcp](https://github.com/m0nkmaster/msteams-mcp). Search Teams messages and Outlook email, read your calendar and meeting transcripts, and work with chats using your existing Microsoft sign-in. No custom Azure app registration required.
 
 
-## Why msteams-mcp?
+## Features
 
 - **Do real work** - search, unread chats, threads, replies, people, channels, meetings, transcripts, files, reactions, and assignments on education tenants.
 - **Sign in once** - tokens refresh automatically and the browser stays out of routine operations.
-- **Secure** - the assistant has only your existing Teams permissions, with encrypted session data stored locally.
-- **Use it anywhere** - every capability works through both MCP clients and the included `msteams` CLI.
+- **Local credentials** - the saved session and token cache are encrypted on disk.
+- **CLI parity** - the included `msteams` CLI can call the same tools as MCP clients.
 
 
 
@@ -27,28 +21,37 @@ Search messages and email, catch up on unread chats, read threads, send replies,
 
 ### Prerequisites
 
-- Node.js 20+
+- Node.js 22.12 or newer recommended for building the fork
 - A Microsoft account with Teams access
-- Google Chrome, Microsoft Edge, or Chromium browser installed
+- Chrome on macOS/Linux or Edge on Windows, or configure [another supported browser](#browser-setup) before signing in
 
 
+
+### Build the fork
+
+```bash
+git clone https://github.com/DrowsyTM/msteams-mcp.git
+cd msteams-mcp
+npm ci
+npm run build
+```
 
 ### Configure your MCP client
 
-Add to your MCP client configuration (e.g., Claude Desktop, Windsurf, Cursor):
+Point your MCP client at the fork's build. The upstream `msteams-mcp` npm package does not include this fork's changes.
 
 ```json
 {
   "mcpServers": {
     "teams": {
-      "command": "npx",
-      "args": ["-y", "msteams-mcp@latest"]
+      "command": "node",
+      "args": ["/absolute/path/to/msteams-mcp/dist/index.js"]
     }
   }
 }
 ```
 
-That is it. `npx` downloads and runs the latest version. Ask your assistant to call `teams_login` once, complete the normal Microsoft sign-in in the browser, and then start using Teams.
+Ask your assistant to call `teams_login` once and complete the Microsoft sign-in in the browser.
 
 ## How it works
 
@@ -61,28 +64,7 @@ This server calls Microsoft's Teams services directly (Substrate, chatsvc, CSA),
 
 Your access remains limited to what your Teams account can already see and do.
 
-### From Source (alternative)
-
-If you prefer to run from a local clone:
-
-```bash
-git clone https://github.com/m0nkmaster/msteams-mcp.git
-cd msteams-mcp
-npm install && npm run build
-```
-
-Then configure your MCP client:
-
-```json
-{
-  "mcpServers": {
-    "teams": {
-      "command": "node",
-      "args": ["/path/to/msteams-mcp/dist/index.js"]
-    }
-  }
-}
-```
+### Browser setup
 
 The server uses your system's Chrome (macOS/Linux) or Edge (Windows) for authentication.
 
@@ -92,57 +74,19 @@ To use Firefox instead, install Playwright's Firefox build and set `TEAMS_BROWSE
 npx playwright install firefox
 ```
 
-```json
-{
-  "mcpServers": {
-    "teams": {
-      "command": "npx",
-      "args": ["-y", "msteams-mcp@latest"],
-      "env": { "TEAMS_BROWSER": "firefox" }
-    }
-  }
-}
-```
-
-`TEAMS_BROWSER` also accepts `chrome` and `msedge`.
+Before signing in, add `"env": { "TEAMS_BROWSER": "firefox" }` to the Teams server entry in your MCP client. For standalone CLI use, set `TEAMS_BROWSER=firefox` in the shell that launches it. The variable also accepts `chrome` and `msedge`.
 
 ### Read-only mode
 
-Build [this fork](https://github.com/DrowsyTM/msteams-mcp) with `npm install && npm run build`. The upstream `npx -y msteams-mcp@latest` package does not support this setting. Point your MCP client at the fork's build and restart the server:
+Add `"env": { "TEAMS_MCP_READ_ONLY": "true" }` to the Teams server entry and restart the client. If the entry already has an `env` object, add the variable to it.
 
-```json
-{
-  "mcpServers": {
-    "teams": {
-      "command": "node",
-      "args": ["/path/to/fork/dist/index.js"],
-      "env": { "TEAMS_MCP_READ_ONLY": "true" }
-    }
-  }
-}
-```
-
-For the CLI, export `TEAMS_MCP_READ_ONLY=true` or set it for each invocation, e.g. `TEAMS_MCP_READ_ONLY=true node dist/cli.js help`.
+For the CLI, set the variable in your shell before running commands: `export TEAMS_MCP_READ_ONLY=true` in Bash or `$env:TEAMS_MCP_READ_ONLY = 'true'` in PowerShell.
 
 This mode blocks actions such as sending or editing messages, changing read status, and downloading files to the server's disk. Normal sign-in and token refresh still work. Thread reads cannot use `markRead: true`, and `teams_login` cannot use `forceNew: true`. The mode does not change your Microsoft account's permissions or OAuth scopes. Leave the variable unset to keep the full tool set.
 
 ### CLI
 
-The same functionality is also available as a standalone command-line tool, `msteams`. This is useful when you want Teams from a shell or script instead of an MCP client.
-
-Install it globally from npm:
-
-```bash
-npm install -g msteams-mcp
-```
-
-This installs two binaries: `msteams-mcp` (the MCP server) and `msteams` (the CLI wrapper). Or run it without installing:
-
-```bash
-npx -y msteams-mcp msteams status
-```
-
-See [CLI Usage](#cli-usage) for commands, or run `msteams` for the command list.
+From the built checkout, run `node dist/cli.js help` for the command list. To use `msteams` directly, run `npm install --global .` from the built checkout. See [CLI Usage](#cli-usage) for examples.
 
 ## Available Tools
 
@@ -158,7 +102,7 @@ See [CLI Usage](#cli-usage) for commands, or run `msteams` for the command list.
 | `teams_get_email`    | Get one email's full body, recipients and attachment list, by ID from `teams_search_email`                                                            |
 | `teams_list_chats`   | List recent conversations (1:1, group, meeting, channel) with a last-message preview                                                                  |
 | `teams_get_new_messages` | New messages across conversations since an opaque cursor; cheap polling with compact summaries (`after`/`nextAfter`)                              |
-| `teams_get_message`  | Get a single message by ID with full content (any age); includes reactions                                                                            |
+| `teams_get_message`  | Get full message content and reactions using a conversation ID and a plain message ID |
 | `teams_get_thread`   | Get messages from a conversation/thread; includes reactions; `threadRootId` scopes to one channel thread; `fromUrl` accepts a Teams message deep link; `cursor` pages back through older history |
 | `teams_find_channel` | Find channels by name (your teams + org-wide discovery)                                                                                               |
 | `teams_get_tags`     | List a team's channel tags for tag @mentions                                                                                                          |
@@ -314,7 +258,7 @@ The server also exposes passive resources for context discovery:
 
 `msteams` exposes every tool the MCP server does - full parity, same authentication, same session files. Commands, flags and help are generated from the tool definitions, so the CLI never lags behind the server.
 
-If you installed globally (`npm install -g msteams-mcp`), invoke it directly:
+The examples use the `msteams` command. If you did not install the checkout globally, replace `msteams` with `node dist/cli.js`.
 
 ```bash
 # The command list, one line each
@@ -398,25 +342,18 @@ npm run cli -- send "Hi" --to "conversation-id"
 
 ## Session Files
 
-Session files are stored in a user config directory (encrypted):
+Session data is stored in a user config directory:
 
 - **macOS/Linux**: `~/.teams-mcp-server/`
 - **Windows**: `%APPDATA%\teams-mcp-server\`
 
-Contents: `session-state.json`, `token-cache.json`, `browser-profile/` (`browser-profile-firefox/` with Firefox)
+The app encrypts `session-state.json` and `token-cache.json`. Treat the browser profile (`browser-profile/` or `browser-profile-firefox/`) as sensitive too: it stores sign-in cookies and is not encrypted by the app.
 
-If your session expires, call `teams_login` or delete the config directory.
+If your session expires, call `teams_login`.
 
 ## Development
 
-For local development:
-
-```bash
-git clone https://github.com/m0nkmaster/msteams-mcp.git
-cd msteams-mcp
-npm install
-npm run build
-```
+Follow [Build the fork](#build-the-fork) to set up your checkout.
 
 Development commands:
 
@@ -426,19 +363,6 @@ npm run build        # Compile TypeScript
 npm run lint         # Run ESLint
 npm test             # Run unit tests
 npm run typecheck    # TypeScript type checking
-```
-
-For development with hot reload, configure your MCP client:
-
-```json
-{
-  "mcpServers": {
-    "teams": {
-      "command": "npx",
-      "args": ["tsx", "/path/to/msteams-mcp/src/index.ts"]
-    }
-  }
-}
 ```
 
 See [AGENTS.md](AGENTS.md) for detailed architecture and contribution guidelines.
