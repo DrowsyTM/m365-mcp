@@ -199,6 +199,7 @@ When reading channel messages with `teams_get_thread`:
 4. teams_get_email id="<an id from the results>" → full body (plain text), all recipients, attachment list
 ```
 Returns: subject, sender, recipients, preview, read status, importance, attachments, and pagination.
+Follow `pagination.nextFrom` while `hasMore` is true. `resultCount` counts only the current page; there is no overall match count.
 Uses the same Substrate token as Teams search — no additional login required. teams_get_email uses the Teams client's Microsoft Graph token.
 
 ### Get a meeting transcript

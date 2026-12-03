@@ -187,7 +187,7 @@ const findChannelToolDefinition: Tool = {
 
 const searchEmailToolDefinition: Tool = {
   name: 'outlook_search_email',
-  description: 'Search emails in the user\'s mailbox. Returns matching emails with subject, sender, recipients, timestamp, preview, read status, and pagination info. Each result\'s id can be passed to teams_get_email to fetch the full body, recipients and attachment list. Supports the same search operators as Outlook: from:email, to:name, subject:"text", hasattachment:true, sent:YYYY-MM-DD, sent:>=YYYY-MM-DD, sent:today, is:read, is:unread. Results sorted by recency. Uses the same authentication as Teams — no additional login required.',
+  description: 'Search emails in the user\'s mailbox. Returns matching emails with subject, sender, recipients, timestamp, preview, read status, and pagination info. Use pagination.hasMore and pagination.nextFrom to continue, and resultCount for the number of emails on this page; no overall count is returned. Each result\'s id can be passed to teams_get_email to fetch the full body, recipients and attachment list. Supports the same search operators as Outlook: from:email, to:name, subject:"text", hasattachment:true, sent:YYYY-MM-DD, sent:>=YYYY-MM-DD, sent:today, is:read, is:unread. Results sorted by recency. Uses the same authentication as Teams — no additional login required.',
   inputSchema: {
     type: 'object',
     properties: {

@@ -35,7 +35,7 @@ export interface SearchResult {
 /** Email search result with pagination. */
 export interface EmailSearchResultSet {
   results: EmailSearchResult[];
-  pagination: SearchPaginationResult;
+  pagination: Omit<SearchPaginationResult, 'total'>;
   /** Number of calendar responses filtered out (if any). */
   filteredCount?: number;
 }
@@ -249,12 +249,8 @@ export async function searchEmails(
   const { results, total: estimatedTotal, filteredCount, examined, moreAvailable, firstOmitted } =
     parseEmailSearchResults(entitySets, { limit: options.maxResults ?? size });
 
-  // Substrate's Total is only an estimate and is often too high. When it says
-  // there is nothing more, this page has the last match, so the count is exact.
-  const isLastPage = moreAvailable === false && (examined > 0 || from === 0);
-  const total = isLastPage ? from + examined : estimatedTotal;
   const hasMore = firstOmitted !== undefined || (examined > 0 && (moreAvailable ??
-    (total !== undefined ? from + examined < total : examined >= size)));
+    (estimatedTotal !== undefined ? from + examined < estimatedTotal : examined >= size)));
 
   return ok({
     results,
@@ -263,7 +259,6 @@ export async function searchEmails(
       from,
       size,
       returned: results.length,
-      total,
       hasMore,
       nextFrom: hasMore ? from + (firstOmitted ?? examined) : undefined,
     },

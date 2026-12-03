@@ -63,12 +63,52 @@ describe('searchEmails', () => {
     const { nextFrom } = pagination;
     const second = await invokeTool('outlook_search_email', { query, size: 2, from: nextFrom });
     expect(second).toMatchObject({
-      success: true, data: { results: [{ id: 'second', isRead: false }], pagination: { hasMore: false, total: 3 } },
+      success: true, data: { results: [{ id: 'second', isRead: false }], pagination: { hasMore: false, nextFrom: undefined } },
     });
+    if (!second.success) throw new Error(second.error.message);
+    expect(second.data.pagination).not.toHaveProperty('total');
     expect(mockHttp.mock.calls.map(([, request]) => emailRequest(request?.body)))
       .toMatchObject([0, 2].map(from => ({
         from, topResultsCount: 0, query: { queryString: 'subject:"is:read" isread:false', displayQueryString: query },
       })));
+  });
+
+  it('does not expose an overall count when page sizes reach the same Outlook hits', async () => {
+    const ids = Array.from({ length: 8 }, (_, index) => `mail-${index + 1}`);
+    const hits = ids.map(id => ({
+      ...emailSearchResult,
+      Source: { ...emailSearchResult.Source, ItemRestId: id },
+    }));
+    mockHttp
+      .mockResolvedValueOnce(substrateResponse({ Total: 173, MoreResultsAvailable: true, Results: hits }))
+      .mockResolvedValueOnce(substrateResponse({ Total: 173, MoreResultsAvailable: false, Results: [] }))
+      .mockResolvedValueOnce(substrateResponse({ Total: 8, MoreResultsAvailable: false, Results: hits }));
+
+    const query = 'fixture subject';
+    const first = await invokeTool('outlook_search_email', { query, size: 8 });
+    expect(first).toMatchObject({
+      success: true,
+      data: { results: ids.map(id => ({ id })), resultCount: 8, pagination: { hasMore: true, nextFrom: 8 } },
+    });
+
+    const terminal = await invokeTool('outlook_search_email', { query, size: 8, from: 8 });
+    const wide = await invokeTool('outlook_search_email', { query, size: 25 });
+    expect(terminal).toMatchObject({
+      success: true, data: { results: [], resultCount: 0, pagination: { hasMore: false, nextFrom: undefined } },
+    });
+    expect(wide).toMatchObject({
+      success: true,
+      data: {
+        results: ids.map(id => ({ id })), resultCount: 8, pagination: { hasMore: false, nextFrom: undefined },
+      },
+    });
+    expect(mockHttp.mock.calls.map(([, request]) => emailRequest(request?.body))).toMatchObject([
+      { from: 0, size: 8 }, { from: 8, size: 8 }, { from: 0, size: 25 },
+    ]);
+    for (const page of [terminal, wide, first]) {
+      if (!page.success) throw new Error(page.error.message);
+      expect(page.data.pagination).not.toHaveProperty('total');
+    }
   });
 
   it('offers a continuation when maxResults hides mail on the last service page', async () => {
@@ -76,9 +116,12 @@ describe('searchEmails', () => {
       Total: 99, MoreResultsAvailable: false,
       Results: [emailSearchResult, emailSearchResultCalendarResponse, emailSearchResult],
     }));
-    expect(await invokeTool('outlook_search_email', { query: 'is:read', maxResults: 1 })).toMatchObject({
-      success: true, data: { pagination: { returned: 1, hasMore: true, nextFrom: 2, total: 3 } },
+    const result = await invokeTool('outlook_search_email', { query: 'is:read', maxResults: 1 });
+    expect(result).toMatchObject({
+      success: true, data: { pagination: { returned: 1, hasMore: true, nextFrom: 2 } },
     });
+    if (!result.success) throw new Error(result.error.message);
+    expect(result.data.pagination).not.toHaveProperty('total');
   });
 
   it('advances an entirely filtered page when more source hits exist', async () => {
@@ -100,24 +143,25 @@ describe('searchEmails', () => {
   type PageCase = {
     name: string;
     from: number;
-    substrateTotal: number;
+    substrateTotal?: number;
     moreAvailable?: boolean;
     emails: number;
     calendarResponses: number;
-    total: number;
     hasMore: boolean;
+    nextFrom?: number;
   };
 
   it.each<PageCase>([
-    { name: 'more pages: keeps the estimate', from: 0, substrateTotal: 98, moreAvailable: true, emails: 25, calendarResponses: 0, total: 98, hasMore: true },
-    { name: 'last page: exact count instead of a high estimate', from: 25, substrateTotal: 98, moreAvailable: false, emails: 16, calendarResponses: 0, total: 41, hasMore: false },
-    { name: 'last page: counts filtered calendar responses', from: 0, substrateTotal: 20, moreAvailable: false, emails: 10, calendarResponses: 2, total: 12, hasMore: false },
-    { name: 'past the end: keeps the estimate', from: 50, substrateTotal: 98, moreAvailable: false, emails: 0, calendarResponses: 0, total: 98, hasMore: false },
-    { name: 'estimate above one page but Substrate has no more', from: 0, substrateTotal: 68, moreAvailable: false, emails: 11, calendarResponses: 0, total: 11, hasMore: false },
-    { name: 'no flag from Substrate: falls back to the estimate', from: 0, substrateTotal: 30, emails: 25, calendarResponses: 0, total: 30, hasMore: true },
-  ])('$name', async ({ from, substrateTotal, moreAvailable, emails, calendarResponses, total, hasMore }) => {
+    { name: 'explicit continuation can advance beyond a smaller estimate', from: 0, substrateTotal: 1, moreAvailable: true, emails: 25, calendarResponses: 0, hasMore: true, nextFrom: 25 },
+    { name: 'explicit terminal page stops even with a high estimate', from: 25, substrateTotal: 98, moreAvailable: false, emails: 16, calendarResponses: 0, hasMore: false },
+    { name: 'filtered calendar responses are not returned on a terminal page', from: 0, substrateTotal: 20, moreAvailable: false, emails: 10, calendarResponses: 2, hasMore: false },
+    { name: 'empty terminal page stops even with a high estimate', from: 50, substrateTotal: 98, moreAvailable: false, emails: 0, calendarResponses: 0, hasMore: false },
+    { name: 'missing flag: advances a partial page when the estimate leaves more hits', from: 0, substrateTotal: 30, emails: 10, calendarResponses: 2, hasMore: true, nextFrom: 12 },
+    { name: 'missing flag: stops on a full page when the estimate is exhausted', from: 25, substrateTotal: 50, emails: 25, calendarResponses: 0, hasMore: false },
+    { name: 'missing flag and estimate: advances a full source page', from: 0, emails: 23, calendarResponses: 2, hasMore: true, nextFrom: 25 },
+  ])('$name', async ({ from, substrateTotal, moreAvailable, emails, calendarResponses, hasMore, nextFrom }) => {
     mockHttp.mockResolvedValue(substrateResponse({
-      Total: substrateTotal,
+      ...(substrateTotal !== undefined && { Total: substrateTotal }),
       ...(moreAvailable !== undefined && { MoreResultsAvailable: moreAvailable }),
       Results: [
         ...Array.from({ length: emails }, () => emailSearchResult),
@@ -127,6 +171,8 @@ describe('searchEmails', () => {
 
     const result = await searchEmails('query', { from });
 
-    expect(result).toMatchObject({ ok: true, value: { pagination: { from, total, hasMore, returned: emails } } });
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value.pagination).toMatchObject({ from, hasMore, nextFrom, returned: emails });
+    expect(result.value.pagination).not.toHaveProperty('total');
   });
 });

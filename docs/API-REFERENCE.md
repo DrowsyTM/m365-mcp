@@ -411,7 +411,7 @@ Uses the same Substrate v2 query endpoint as Teams message search, but with `con
 | `is:read` / `is:unread` | - | By read status (sent to Substrate as `isread:true` / `isread:false`, since it ignores the `is:` form) |
 | `NOT` | `NOT from:user@co.com` | Exclude results |
 
-**Pagination:** Pass `pagination.nextFrom` as `from` while `hasMore` is true, even if no emails are returned after filtering. When Substrate reports its last page, `total` counts the source matches, including filtered calendar responses. Earlier totals are estimates.
+**Pagination:** Pass `pagination.nextFrom` as `from` while `hasMore` is true, even if no emails are returned after filtering. `resultCount` is the number of emails on the current page. Outlook search omits `pagination.total`: Substrate's count can vary with page size and does not reliably count matching emails.
 
 **Top results:** with `topResultsCount` above 0, the first page starts with up to that many top results and then repeats them in the date-sorted list, so the same email appears twice. Email search sends `topResultsCount: 0`.
 
