@@ -10,9 +10,11 @@
  * to ensure consistency regardless of how the server is invoked (npx, global install, etc.).
  */
 
-import * as fs from 'fs';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import * as os from 'os';
 import * as path from 'path';
+import lockfile from 'proper-lockfile';
 import { encrypt, decrypt } from './crypto.js';
 import { decodeJwtPayload } from '../utils/parsers-people.js';
 import { decryptStorageState } from './msal-cache-crypto.js';
@@ -33,6 +35,57 @@ export const TOKEN_CACHE_PATH = path.join(CONFIG_DIR, 'token-cache.json');
 
 /** File permission mode: owner read/write only. */
 const SECURE_FILE_MODE = 0o600;
+
+const CREDENTIAL_LOCK_WAIT_MS = 2_000;
+const CREDENTIAL_LOCK_POLL_MS = 20;
+
+function hasCode(error: unknown, code: string): boolean {
+  return error instanceof Error && 'code' in error && error.code === code;
+}
+
+function rethrowAfterCleanup(error: unknown, cleanup: () => void): never {
+  try {
+    cleanup();
+  } catch (cleanupError) {
+    throw new AggregateError([error, cleanupError], `Credential operation failed: ${error}; cleanup also failed: ${cleanupError}`);
+  }
+  throw error;
+}
+
+function withCredentialFileLock(operation: () => void): void {
+  // The lock is a sibling of CONFIG_DIR, so forceNew cannot delete it.
+  // Do not take over based on age: a suspended writer might still own the lock.
+  const deadline = performance.now() + CREDENTIAL_LOCK_WAIT_MS;
+  let sleeper: Int32Array | undefined;
+  let release: () => void;
+  for (;;) {
+    try {
+      release = lockfile.lockSync(CONFIG_DIR, { realpath: false, stale: Infinity, update: 1_000 });
+      break;
+    } catch (error) {
+      if (!hasCode(error, 'ELOCKED')) throw error;
+      if (performance.now() >= deadline) {
+        throw new Error(
+          `Credential files are locked. If the lock persists after stopping all connector processes, remove ${CONFIG_DIR}.lock and retry.`,
+          { cause: error },
+        );
+      }
+      // Session-store callers are synchronous. Wait only on actual contention.
+      sleeper ??= new Int32Array(new SharedArrayBuffer(4));
+      Atomics.wait(sleeper, 0, 0, CREDENTIAL_LOCK_POLL_MS);
+    }
+  }
+  try {
+    operation();
+  } catch (error) {
+    rethrowAfterCleanup(error, release);
+  }
+  try {
+    release();
+  } catch (error) {
+    throw new Error('Credential operation completed, but its lock could not be released.', { cause: error });
+  }
+}
 
 /**
  * Ensures the config directory exists with secure permissions.
@@ -72,12 +125,25 @@ export interface TokenCache {
  * Writes data securely with encryption and file permissions.
  */
 function writeSecure(filePath: string, data: unknown): void {
-  const json = JSON.stringify(data, null, 2);
-  const encrypted = encrypt(json);
-  
-  fs.writeFileSync(filePath, JSON.stringify(encrypted, null, 2), { 
-    mode: SECURE_FILE_MODE,
-    encoding: 'utf8',
+  fs.mkdirSync(path.dirname(CONFIG_DIR), { recursive: true, mode: 0o700 });
+  withCredentialFileLock(() => {
+    ensureConfigDir();
+    const encrypted = encrypt(JSON.stringify(data, null, 2));
+    const tempPath = `${filePath}.${randomUUID()}.tmp`;
+    const fd = fs.openSync(tempPath, 'wx', SECURE_FILE_MODE);
+    try {
+      try {
+        fs.writeFileSync(fd, JSON.stringify(encrypted, null, 2), 'utf8');
+        if (process.platform !== 'win32') fs.fchmodSync(fd, SECURE_FILE_MODE);
+        fs.fsyncSync(fd);
+      } catch (error) {
+        rethrowAfterCleanup(error, () => fs.closeSync(fd));
+      }
+      fs.closeSync(fd);
+      fs.renameSync(tempPath, filePath);
+    } catch (error) {
+      rethrowAfterCleanup(error, () => fs.rmSync(tempPath, { force: true }));
+    }
   });
 }
 
@@ -86,13 +152,31 @@ function writeSecure(filePath: string, data: unknown): void {
  * (different machine, corrupted).
  */
 function readSecure<T>(filePath: string): T | null {
-  if (!fs.existsSync(filePath)) return null;
+  let contents: string;
   try {
-    return JSON.parse(decrypt(JSON.parse(fs.readFileSync(filePath, 'utf8')))) as T;
+    // Atomic replacement lets a reader see a complete snapshot without waiting.
+    contents = fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if (hasCode(error, 'ENOENT')) return null;
+    throw error;
+  }
+  try {
+    return JSON.parse(decrypt(JSON.parse(contents))) as T;
   } catch (error) {
     log.error('session-store', `Failed to read ${filePath}: ${error instanceof Error ? error.message : error}`);
     return null;
   }
+}
+
+function clearCredentialFiles(target: string, recursive = false): void {
+  // A missing parent means neither the credential files nor their lock exist.
+  try {
+    fs.statSync(path.dirname(CONFIG_DIR));
+  } catch (error) {
+    if (hasCode(error, 'ENOENT')) return;
+    throw error;
+  }
+  withCredentialFileLock(() => fs.rmSync(target, { force: true, recursive }));
 }
 
 /**
@@ -117,7 +201,6 @@ export function readSessionState(): SessionState | null {
  * Writes the session state securely.
  */
 export function writeSessionState(state: SessionState): void {
-  ensureConfigDir();
   writeSecure(SESSION_STATE_PATH, state);
 }
 
@@ -125,9 +208,7 @@ export function writeSessionState(state: SessionState): void {
  * Deletes the session state file.
  */
 export function clearSessionState(): void {
-  if (fs.existsSync(SESSION_STATE_PATH)) {
-    fs.unlinkSync(SESSION_STATE_PATH);
-  }
+  clearCredentialFiles(SESSION_STATE_PATH);
 }
 
 /**
@@ -135,20 +216,20 @@ export function clearSessionState(): void {
  * every account ever signed in), session state and token cache.
  */
 export function clearAllLocalData(): void {
-  fs.rmSync(CONFIG_DIR, { recursive: true, force: true });
+  clearCredentialFiles(CONFIG_DIR, true);
 }
 
 /**
  * Gets the age of the session state in hours.
  */
 export function getSessionAge(): number | null {
-  if (!hasSessionState()) {
-    return null;
+  try {
+    const stats = fs.statSync(SESSION_STATE_PATH);
+    return (Date.now() - stats.mtimeMs) / (1000 * 60 * 60);
+  } catch (error) {
+    if (hasCode(error, 'ENOENT')) return null;
+    throw error;
   }
-
-  const stats = fs.statSync(SESSION_STATE_PATH);
-  const ageMs = Date.now() - stats.mtimeMs;
-  return ageMs / (1000 * 60 * 60);
 }
 
 /**
@@ -171,7 +252,6 @@ export function readTokenCache(): TokenCache | null {
  * Writes the token cache securely.
  */
 export function writeTokenCache(cache: TokenCache): void {
-  ensureConfigDir();
   writeSecure(TOKEN_CACHE_PATH, cache);
 }
 
@@ -179,9 +259,7 @@ export function writeTokenCache(cache: TokenCache): void {
  * Clears the token cache.
  */
 export function clearTokenCache(): void {
-  if (fs.existsSync(TOKEN_CACHE_PATH)) {
-    fs.unlinkSync(TOKEN_CACHE_PATH);
-  }
+  clearCredentialFiles(TOKEN_CACHE_PATH);
 }
 
 /**

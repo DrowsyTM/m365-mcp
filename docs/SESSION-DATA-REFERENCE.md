@@ -442,6 +442,8 @@ Session files are encrypted at rest using AES-256-GCM with a key derived from:
 
 This means session files are machine-specific and cannot be copied between computers.
 
+A credential write that fails before replacement leaves the previous file intact. If a hard kill leaves a credential lock behind, stop all connector processes before removing the sibling `.lock` directory named in the error. Stop other processes before a full local reset as well: an already-running refresh can save its result after the reset.
+
 ---
 
 ## Known Limitations
