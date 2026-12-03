@@ -50,6 +50,10 @@ const WORKING_SET_FILES_URL = 'https://substrate.office.com/api/beta/me/WorkingS
 /** Dedicated Teams async media gateway, including its regional subdomains. */
 const TRANSCRIPT_MEDIA_HOST = 'asyncgw.teams.microsoft.com';
 
+// Recurring meetings share a chat. Its message timestamps are not recording metadata.
+const UNVERIFIED_CHAT_OCCURRENCE =
+  'No verified transcript for the requested occurrence: meeting chat links do not identify the recording occurrence.';
+
 /** Fields to select from WorkingSetFiles. */
 const WORKING_SET_SELECT = [
   'SharePointItem',
@@ -73,7 +77,7 @@ const WORKING_SET_SELECT = [
  * meeting thread, then extracts the embedded TranscriptJson.
  * 
  * @param threadId - The meeting thread ID (e.g., "19:meeting_xxx@thread.v2")
- * @param meetingDate - ISO date string of the meeting (used to narrow the search window)
+ * @param meetingDate - ISO date or date/time to filter indexed files; disables the unverified meeting chat fallback
  * @returns Parsed transcript with entries and formatted text
  */
 export async function getTranscriptContent(
@@ -84,14 +88,17 @@ export async function getTranscriptContent(
   if (!authResult.ok) return authResult;
   const token = authResult.value;
 
-  // Build date filter: search ±1 day around the meeting date, or last 30 days
+  // File creation time limits the index lookup; it is not an occurrence ID.
   let dateFilter = '';
-  if (meetingDate) {
+  if (meetingDate !== undefined) {
     const date = new Date(meetingDate);
     const dayBefore = new Date(date);
     dayBefore.setDate(dayBefore.getDate() - 1);
     const dayAfter = new Date(date);
     dayAfter.setDate(dayAfter.getDate() + 1);
+    if (!Number.isFinite(dayBefore.getTime()) || !Number.isFinite(dayAfter.getTime())) {
+      return err(createError(ErrorCode.INVALID_INPUT, 'meetingDate must be an ISO date or date/time.'));
+    }
     dateFilter = ` AND FileCreatedTime gt ${dayBefore.toISOString()} AND FileCreatedTime lt ${dayAfter.toISOString()}`;
   }
 
@@ -114,6 +121,15 @@ export async function getTranscriptContent(
   if (!response.ok) {
     const { code } = response.error;
     if (code !== ErrorCode.AUTH_REQUIRED && code !== ErrorCode.AUTH_EXPIRED) return response;
+    if (meetingDate !== undefined) {
+      if (code === ErrorCode.AUTH_EXPIRED) {
+        return err({
+          ...response.error,
+          message: `Recording index credentials expired. ${UNVERIFIED_CHAT_OCCURRENCE}`,
+        });
+      }
+      return err(createError(ErrorCode.ACCESS_DENIED, `Recording index access denied. ${UNVERIFIED_CHAT_OCCURRENCE}`));
+    }
 
     // WorkingSetFiles and the meeting chat use different credentials.
     const fromChat = await getTranscriptFromMeetingChat(threadId);
@@ -130,6 +146,10 @@ export async function getTranscriptContent(
   const items = data.value as Array<Record<string, unknown>> | undefined;
 
   if (!items || items.length === 0) {
+    if (meetingDate !== undefined) {
+      return err(createError(ErrorCode.NOT_FOUND, `The recording index returned no recordings. ${UNVERIFIED_CHAT_OCCURRENCE}`));
+    }
+
     // WorkingSetFiles only indexes recordings in the user's own working set; a recording
     // stored in another organiser's OneDrive is reachable via the meeting chat instead.
     const fromChat = await getTranscriptFromMeetingChat(threadId);
@@ -259,6 +279,5 @@ async function getTranscriptFromMeetingChat(threadId: string): Promise<Result<Tr
 
   return ok(buildTranscriptResult(threadId, entries, {
     meetingTitle: recording.content.replace(/\s*Play$/, '') || undefined,
-    recordingEndTime: recording.timestamp,
   }));
 }

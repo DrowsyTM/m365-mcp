@@ -14,8 +14,11 @@ vi.mock(import('../api/chatsvc-api.js'), async importOriginal => ({
 }));
 vi.mock(import('../auth/session-store.js'), async importOriginal => ({
   ...await importOriginal(),
+  withCurrentSession: <T>(run: (session: { generation: string; identity: null }) => T) => run({ generation: 'fixture', identity: null }),
   hasSessionState: () => false,
-  readSessionState: () => null,
+  isSessionLikelyExpired: () => true,
+  readSessionState: () => ({ origins: [], cookies: [] }),
+  withSessionTransaction: <T>(run: () => T) => run(),
   clearAllLocalData: vi.fn(),
 }));
 vi.mock(import('../auth/token-extractor.js'), async importOriginal => ({
@@ -23,6 +26,7 @@ vi.mock(import('../auth/token-extractor.js'), async importOriginal => ({
   getSubstrateTokenStatus: () => ({ hasToken: true, minutesRemaining: 60 }),
   getMessageAuthStatus: () => ({ hasToken: true }),
   extractMessageAuth: () => ({ skypeToken: 'test', authToken: 'test', userMri: '8:orgid:test' }),
+  extractSkypeAuth: () => ({ skypeToken: 'test', userMri: '8:orgid:test' }),
   extractCsaToken: () => 'test',
   extractSkypeSpacesToken: () => 'test',
 }));
@@ -116,6 +120,13 @@ it('blocks the two write options before their handlers but still reads threads a
   const thread = await client.callTool({ name: 'teams_get_thread', arguments: { conversationId, markRead: false } });
   expect(thread.content).toMatchObject([{ text: expect.stringContaining('"content": "Hello"') }]);
   expect(markAsRead).not.toHaveBeenCalled();
-  const login = await client.callTool({ name: 'teams_login', arguments: {} });
+  const login = await client.callTool({ name: 'teams_login' });
   expect(login.content).toMatchObject([{ text: expect.stringContaining('Already authenticated.') }]);
+  const status = await client.callTool({ name: 'teams_status' });
+  expect(status.content).toMatchObject([{ text: expect.stringContaining('"available": true') }]);
+  const missingInput = await client.callTool({ name: 'teams_get_thread' });
+  expect(missingInput).toMatchObject({
+    isError: true,
+    content: [{ text: expect.stringContaining('Provide either conversationId or fromUrl') }],
+  });
 }));

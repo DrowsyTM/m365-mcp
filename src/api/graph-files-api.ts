@@ -29,6 +29,7 @@ import { type Result, ok, err } from '../types/result.js';
 import { type McpError, ErrorCode, createError } from '../types/errors.js';
 import { requireGraphTokenAsync } from '../utils/auth-guards.js';
 import { invalidateAccessToken } from '../auth/token-extractor.js';
+import { assertSessionCurrent, SessionChangedError } from '../auth/session-store.js';
 import { DOWNLOAD_INACTIVITY_TIMEOUT_MS } from '../constants.js';
 
 /** Graph drive items are requested as-is; the Graph token only ever goes to Graph. */
@@ -150,6 +151,7 @@ async function streamToFile(
   };
   let complete = false;
   try {
+    assertSessionCurrent();
     // No Authorization header: the link is pre-authenticated. Refuse redirects
     // so a sign-in page can never be saved as file contents.
     const response = await fetch(url, { redirect: 'error', signal: controller.signal });
@@ -172,9 +174,11 @@ async function streamToFile(
       return err(createError(ErrorCode.API_ERROR,
         `Download was incomplete: received ${size} of ${expectedSize} bytes`, { retryable: true }));
     }
+    assertSessionCurrent();
     complete = true;
     return ok({ size, sha256: hash.digest('hex'), contentType: response.headers.get('content-type') ?? undefined });
   } catch (error) {
+    if (error instanceof SessionChangedError) throw error;
     const timedOut = controller.signal.aborted;
     return err(createError(timedOut ? ErrorCode.TIMEOUT : ErrorCode.NETWORK_ERROR,
       timedOut

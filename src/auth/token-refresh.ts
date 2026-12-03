@@ -20,12 +20,8 @@
 
 import { ErrorCode, createError } from '../types/errors.js';
 import { type Result, ok, err } from '../types/result.js';
-import {
-  extractSubstrateToken,
-  getValidAssignmentsToken,
-  getValidGraphToken,
-} from './token-extractor.js';
-import { clearTokenCache } from './session-store.js';
+import { extractSubstrateToken } from './token-extractor.js';
+import { readSessionSnapshot, withSessionTransaction, SessionChangedError, type SessionSnapshot } from './session-store.js';
 import { refreshTokensViaHttp, type OnDemandResource } from './token-refresh-http.js';
 import { createBrowserContext, closeBrowser } from '../browser/context.js';
 import { ensureAuthenticated } from '../browser/auth.js';
@@ -33,20 +29,31 @@ import * as log from '../utils/logger.js';
 
 /** Serialize refreshes because both HTTP and browser flows replace session state. */
 let refreshQueue: Promise<unknown> = Promise.resolve();
-let coreRefresh: Promise<Result<void>> | undefined;
+let coreRefresh: { revision: string; promise: Promise<Result<void>> } | undefined;
 
-function serializeRefresh<T>(refresh: () => Promise<T>): Promise<T> {
-  const pending = refreshQueue.then(refresh, refresh);
+type RefreshOrigin = Pick<SessionSnapshot, 'identity' | 'generation'>;
+
+function serializeRefresh<T>(refresh: () => Promise<T>, { identity, generation }: RefreshOrigin): Promise<T> {
+  const run = () => {
+    const current = readSessionSnapshot();
+    if (current.identity !== identity || current.generation !== generation) throw new SessionChangedError();
+    // Earlier grants may have rotated this account's refresh token while we waited.
+    // Start from that revision, never cross a replacement or a reset/reinstall.
+    return withSessionTransaction(refresh, current.revision);
+  };
+  const pending = refreshQueue.then(run, run);
   refreshQueue = pending.then(() => undefined, () => undefined);
   return pending;
 }
 
 /** Refresh core Teams credentials, with browser fallback. */
-export function refreshTokensViaBrowser(): Promise<Result<void>> {
-  if (!coreRefresh) {
-    coreRefresh = serializeRefresh(refreshCoreTokens).finally(() => { coreRefresh = undefined; });
-  }
-  return coreRefresh;
+export function refreshTokensViaBrowser(initial = readSessionSnapshot()): Promise<Result<void>> {
+  const { revision } = initial;
+  if (coreRefresh?.revision === revision) return coreRefresh.promise;
+  const promise = serializeRefresh(refreshCoreTokens, initial)
+    .finally(() => { if (coreRefresh?.promise === promise) coreRefresh = undefined; });
+  coreRefresh = { revision, promise };
+  return promise;
 }
 
 /**
@@ -54,7 +61,7 @@ export function refreshTokensViaBrowser(): Promise<Result<void>> {
  * Optional features never launch a browser, refresh core credentials, or return
  * an error that would trigger the server's auto-login.
  */
-function refreshOnDemandToken(resource: OnDemandResource, label: string, getValid: () => string | null): Promise<Result<string>> {
+function refreshOnDemandToken(resource: OnDemandResource, label: string, origin: RefreshOrigin): Promise<Result<void>> {
   return serializeRefresh(async () => {
     const result = await refreshTokensViaHttp(resource);
     if (!result.ok && (result.error.code === ErrorCode.AUTH_EXPIRED || result.error.code === ErrorCode.AUTH_REQUIRED)) {
@@ -62,22 +69,18 @@ function refreshOnDemandToken(resource: OnDemandResource, label: string, getVali
         `${label} could not be authorized: ${result.error.message}`,
         { retryable: false }));
     }
-    if (!result.ok) return result;
-    const token = getValid();
-    return token ? ok(token) : err(createError(ErrorCode.API_ERROR,
-      `${label} token exchange did not return a valid token for the ${label} service.`,
-      { retryable: false }));
-  });
+    return result;
+  }, origin);
 }
 
 /** Acquire the optional EDU Assignments token. */
-export function refreshAssignmentsToken(): Promise<Result<string>> {
-  return refreshOnDemandToken('assignments', 'Assignments', getValidAssignmentsToken);
+export function refreshAssignmentsToken(origin: RefreshOrigin = readSessionSnapshot()): Promise<Result<void>> {
+  return refreshOnDemandToken('assignments', 'Assignments', origin);
 }
 
 /** Acquire the optional Microsoft Graph token (used for file downloads). */
-export function refreshGraphToken(): Promise<Result<string>> {
-  return refreshOnDemandToken('graph', 'Microsoft Graph', getValidGraphToken);
+export function refreshGraphToken(origin: RefreshOrigin = readSessionSnapshot()): Promise<Result<void>> {
+  return refreshOnDemandToken('graph', 'Microsoft Graph', origin);
 }
 
 async function refreshCoreTokens(): Promise<Result<void>> {
@@ -115,7 +118,6 @@ async function refreshViaHeadlessBrowser(): Promise<Result<void>> {
     // ensureAuthenticated already saved the session
     await closeBrowser(manager);
     manager = null;
-    clearTokenCache();
 
     if (!extractSubstrateToken()) {
       return err(createError(
@@ -128,6 +130,7 @@ async function refreshViaHeadlessBrowser(): Promise<Result<void>> {
     if (manager) {
       await closeBrowser(manager).catch(() => {});
     }
+    if (error instanceof SessionChangedError) throw error;
     const message = error instanceof Error ? error.message : 'Unknown error';
     return err(createError(
       ErrorCode.UNKNOWN,

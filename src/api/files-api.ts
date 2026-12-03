@@ -8,7 +8,7 @@
 import { httpRequest } from '../utils/http.js';
 import { type Result, ok, err } from '../types/result.js';
 import { ErrorCode, createError } from '../types/errors.js';
-import { requireSubstrateTokenAsync, requireMessageAuth, getTenantId, handleSubstrateError } from '../utils/auth-guards.js';
+import { requireSubstrateTokenAsync, requireSkypeAuth, getTenantId } from '../utils/auth-guards.js';
 import { extractObjectId } from '../utils/parsers.js';
 import { DEFAULT_FILES_PAGE_SIZE } from '../constants.js';
 import { DEFAULT_SUBSTRATE_BASE_URL } from '../utils/api-config.js';
@@ -70,8 +70,8 @@ export async function getSharedFiles(
   conversationId: string,
   options: { pageSize?: number; skipToken?: string } = {}
 ): Promise<Result<GetSharedFilesResult>> {
-  // Need both Substrate token (for the API) and message auth (for user MRI)
-  const authResult = requireMessageAuth();
+  // Substrate authenticates the API call; the Skype cookie supplies the user MRI.
+  const authResult = requireSkypeAuth();
   if (!authResult.ok) return authResult;
   const auth = authResult.value;
 
@@ -128,7 +128,7 @@ export async function getSharedFiles(
   );
 
   if (!response.ok) {
-    return handleSubstrateError(response);
+    return response;
   }
 
   const data = response.value.data;

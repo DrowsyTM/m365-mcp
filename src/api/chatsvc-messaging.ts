@@ -476,6 +476,7 @@ export async function getThreadMessages(
   const olderCursor = cursorFromBackwardLink(response.value.data._metadata?.backwardLink);
 
   const messages: ThreadMessage[] = [];
+  const tenantId = getTenantId() ?? undefined;
 
   for (const raw of rawMessages) {
     const msg = raw as RawChatsvcMessage;
@@ -514,9 +515,9 @@ export async function getThreadMessages(
       ? buildMessageLink({
           conversationId,
           messageId: id,
-          tenantId: getTenantId() ?? undefined,
+          tenantId,
           parentMessageId: isThreadReply ? rootMessageId : undefined,
-          teamsBaseUrl: getTeamsBaseUrl(),
+          teamsBaseUrl: baseUrl,
         })
       : undefined;
 
@@ -1023,6 +1024,8 @@ export async function createGroupChat(
     url,
     {
       method: 'POST',
+      maxRetries: 1, // A second POST could create a duplicate chat.
+      redirect: 'error', // Fetch must not replay the POST on a redirect either.
       headers: {
         ...getMessagingHeaders(auth.skypeToken, auth.authToken, baseUrl),
         'Accept': 'application/json',
@@ -1031,20 +1034,30 @@ export async function createGroupChat(
     }
   );
 
-  if (!response.ok) {
-    return response;
+  if (!response.ok && response.response?.status !== 201) {
+    const { error } = response;
+    const responseStatus = response.response?.status;
+    const definitiveRejection = responseStatus === undefined
+      ? error.code === ErrorCode.RATE_LIMITED
+      : responseStatus >= 400 && responseStatus < 500 && responseStatus !== 408;
+    if (definitiveRejection) return err(error);
+    return err(createError(
+      error.code,
+      `Group chat creation outcome is unknown. Check Teams for the chat before trying again. ${error.message}`,
+      { retryable: false, suggestions: ['Check Teams for a chat with the requested members and topic'] }
+    ));
   }
 
   // The response returns threadResource.id with the new conversation ID
   // Note: Sometimes the API returns an empty body {} but includes the ID in the Location header
-  const responseData = response.value.data;
-  let conversationId = responseData.threadResource?.id
-    || responseData.id
-    || responseData.threadId;
+  const responseData = response.ok ? response.value.data : undefined;
+  let conversationId = responseData?.threadResource?.id
+    || responseData?.id
+    || responseData?.threadId;
   
   // Fallback: extract from Location header (format: .../threads/19:xxx@thread.v2)
   if (!conversationId) {
-    const locationHeader = response.value.headers.get('location');
+    const locationHeader = (response.ok ? response.value.headers : response.response?.headers)?.get('location');
     if (locationHeader) {
       const match = locationHeader.match(/threads\/(19:[^/]+)/);
       if (match) {

@@ -13,11 +13,14 @@ import {
   hasSessionState,
   isSessionLikelyExpired,
   clearAllLocalData,
+  readSessionState,
+  withSessionTransaction,
+  SessionChangedError,
 } from '../auth/session-store.js';
 import {
   getSubstrateTokenStatus,
   getMessageAuthStatus,
-  extractMessageAuth,
+  extractSkypeAuth,
   extractCsaToken,
   extractSkypeSpacesToken,
 } from '../auth/token-extractor.js';
@@ -25,7 +28,7 @@ import { createError, ErrorCode } from '../types/errors.js';
 import { refreshTokensViaHttp } from '../auth/token-refresh-http.js';
 import { createBrowserContext, closeBrowser } from '../browser/context.js';
 import * as log from '../utils/logger.js';
-import { resetAssignmentsAvailability, clearRegionCache } from '../utils/auth-guards.js';
+import { resetAssignmentsAvailability } from '../utils/auth-guards.js';
 import { LOGIN_TIMEOUT_MS } from '../constants.js';
 import { ensureAuthenticated, StaleTeamsSession, TeamsLoginTimeout } from '../browser/auth.js';
 
@@ -57,7 +60,7 @@ const loginToolDefinition: Tool = {
 
 const statusToolDefinition: Tool = {
   name: 'teams_status',
-  description: 'Check credential availability for each core Teams capability. session.exists reports whether the saved session file exists.',
+  description: 'Check credential availability for each core Teams capability. session.exists reports whether a saved session is present.',
   inputSchema: {
     type: 'object',
     properties: {},
@@ -72,14 +75,15 @@ const statusToolDefinition: Tool = {
 const TOKEN_VALID_THRESHOLD_MINUTES = 10;
 
 export function getAuthCapabilities() {
-  const substrate = getSubstrateTokenStatus();
-  const messaging = getMessageAuthStatus();
-  const canMessage = messaging.hasToken && extractMessageAuth() !== null;
+  const state = readSessionState();
+  const substrate = getSubstrateTokenStatus(state);
+  const messaging = getMessageAuthStatus(state);
+  const hasSkypeCookie = extractSkypeAuth(state) !== null;
   return {
     directApi: { available: substrate.hasToken, expiresAt: substrate.expiresAt, minutesRemaining: substrate.minutesRemaining },
-    messaging: { available: canMessage, expiresAt: messaging.expiresAt, minutesRemaining: messaging.minutesRemaining },
-    favorites: { available: canMessage && extractCsaToken() !== null },
-    calendar: { available: canMessage && extractSkypeSpacesToken() !== null },
+    messaging: { available: messaging.hasToken, expiresAt: messaging.expiresAt, minutesRemaining: messaging.minutesRemaining },
+    favorites: { available: hasSkypeCookie && extractCsaToken(state) !== null },
+    calendar: { available: hasSkypeCookie && extractSkypeSpacesToken(state) !== null },
   };
 }
 
@@ -120,7 +124,6 @@ async function handleLogin(
     // Start from nothing: no profile, cookies, MSAL cache or session from any
     // earlier account can survive to be mixed into the new login.
     clearAllLocalData();
-    clearRegionCache();
     return loginInVisibleBrowser(deadline);
   }
 
@@ -151,6 +154,7 @@ async function handleLogin(
   } catch (error) {
     log.warn('login:headless', `Headless SSO failed, falling back to visible browser: ${error instanceof Error ? error.message : String(error)}`);
     await closeBrowser(headless);
+    if (error instanceof SessionChangedError) throw error;
     return loginInVisibleBrowser(deadline, error instanceof StaleTeamsSession);
   }
   await closeBrowser(headless);
@@ -196,7 +200,7 @@ async function handleStatus(): Promise<ToolResult> {
 export const loginTool: RegisteredTool<typeof LoginInputSchema> = {
   definition: loginToolDefinition,
   schema: LoginInputSchema,
-  handler: handleLogin,
+  handler: input => withSessionTransaction(() => handleLogin(input)),
 };
 
 export const statusTool: RegisteredTool<z.ZodObject<Record<string, never>>> = {

@@ -7,6 +7,7 @@ import { err, ok } from '../types/result.js';
 
 vi.mock('../auth/token-extractor.js', () => ({ extractAssignmentsToken: vi.fn(), extractGraphToken: vi.fn() }));
 vi.mock('../auth/token-refresh.js', () => ({ refreshAssignmentsToken: vi.fn(), refreshGraphToken: vi.fn() }));
+vi.mock('../auth/session-store.js', () => ({ readSessionSnapshot: () => ({ state: null, revision: 'fixture', generation: 'fixture', identity: 'account' }) }));
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -37,7 +38,8 @@ describe('Assignments auth', () => {
 
   it('keeps Graph availability independent of Assignments', async () => {
     vi.mocked(refreshAssignmentsToken).mockResolvedValue(err(createError(ErrorCode.ACCESS_DENIED, 'No Assignments')));
-    vi.mocked(refreshGraphToken).mockResolvedValue(ok('graph-token'));
+    vi.mocked(refreshGraphToken).mockResolvedValue(ok(undefined));
+    vi.mocked(extractGraphToken).mockReturnValueOnce(null).mockReturnValueOnce({ token: 'graph-token', expiry: new Date(Date.now() + 3600000) });
     await requireAssignmentsTokenAsync();
     expect(await requireGraphTokenAsync()).toEqual(ok('graph-token'));
     vi.mocked(refreshGraphToken).mockResolvedValue(err(createError(ErrorCode.ACCESS_DENIED, 'No Graph')));
@@ -50,7 +52,9 @@ describe('Assignments auth', () => {
   });
 
   it('coalesces simultaneous requests for a missing token', async () => {
-    vi.mocked(refreshAssignmentsToken).mockResolvedValue(ok('new-token'));
+    vi.mocked(refreshAssignmentsToken).mockResolvedValue(ok(undefined));
+    vi.mocked(extractAssignmentsToken).mockReturnValueOnce(null).mockReturnValueOnce(null)
+      .mockReturnValue({ token: 'new-token', expiry: new Date(Date.now() + 3600000) });
     expect(await Promise.all([requireAssignmentsTokenAsync(), requireAssignmentsTokenAsync()]))
       .toEqual([ok('new-token'), ok('new-token')]);
     expect(refreshAssignmentsToken).toHaveBeenCalledTimes(1);

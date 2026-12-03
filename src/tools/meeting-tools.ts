@@ -80,7 +80,7 @@ async function handleGetMeetings(
 
 const getTranscriptToolDefinition: Tool = {
   name: 'teams_get_transcript',
-  description: 'Get the transcript of a Teams meeting. Requires the meeting\'s threadId (from teams_get_meetings). Returns formatted transcript text with timestamps and speaker names, ready for reading or summarization. The meeting must have had transcription enabled. Optionally pass meetingDate (ISO string, e.g. the startTime from teams_get_meetings) to narrow the search.',
+  description: 'Get the transcript of a Teams meeting using its threadId from teams_get_meetings. Returns formatted transcript text with timestamps and speaker names, plus recording start and end times when available. The meeting must have had transcription enabled. With meetingDate, the recording index uses a file-creation window, which may include nearby occurrences. Without meetingDate, an empty or inaccessible index can fall back to the newest transcript link in recent meeting chat messages.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -90,7 +90,7 @@ const getTranscriptToolDefinition: Tool = {
       },
       meetingDate: {
         type: 'string',
-        description: 'Optional ISO date/time of the meeting (e.g., the startTime from teams_get_meetings). Helps narrow the search for recurring meetings.',
+        description: 'Optional ISO date or date/time (e.g., startTime from teams_get_meetings). Narrows the file-creation search to about one day before and after the date. The tool reports no verified match if the index is empty or inaccessible because recurring meeting chat links do not identify the occurrence.',
       },
     },
     required: ['threadId'],
@@ -104,6 +104,8 @@ async function handleGetTranscript(
 
   return handleApiResult(result, (value) => ({
     meetingTitle: value.meetingTitle,
+    recordingStartTime: value.recordingStartTime,
+    recordingEndTime: value.recordingEndTime,
     speakers: value.speakers,
     entryCount: value.entryCount,
     transcript: value.formattedText,

@@ -1,15 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { extractAssignmentsToken, invalidateAccessToken } from './token-extractor.js';
-import { readSessionState, writeSessionState, type SessionState } from './session-store.js';
+import { readSessionSnapshot, writeSessionState, type SessionState } from './session-store.js';
 import { ASSIGNMENTS_APP_ID } from '../constants.js';
 
 vi.mock('./session-store.js', async importOriginal => ({
   ...await importOriginal<typeof import('./session-store.js')>(),
-  readSessionState: vi.fn(), writeSessionState: vi.fn(),
+  readSessionSnapshot: vi.fn(), writeSessionState: vi.fn(),
 }));
 
 function token(aud: string, seconds = 3600) {
-  return `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify({ aud, exp: Date.now() / 1000 + seconds })).toString('base64url')}.signature`;
+  return `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify({ aud, oid: 'user', tid: 'tenant', exp: Date.now() / 1000 + seconds })).toString('base64url')}.signature`;
 }
 function entry(secret: string, credentialType = 'AccessToken') {
   return { name: secret, value: JSON.stringify({ credentialType, target: 'EduAssignments.ReadWrite', secret }) };
@@ -32,7 +32,7 @@ describe('Assignments token selection', () => {
   it('invalidates only the rejected token', () => {
     const rejected = token(ASSIGNMENTS_APP_ID);
     const unrelated = entry(token('graph'));
-    vi.mocked(readSessionState).mockReturnValue(state([entry(rejected), unrelated]));
+    vi.mocked(readSessionSnapshot).mockReturnValue({ state: state([entry(rejected), unrelated]), revision: 'test', generation: 'test', identity: 'user' });
     invalidateAccessToken(rejected);
     expect(vi.mocked(writeSessionState).mock.calls[0][0].origins[0].localStorage).toEqual([unrelated]);
   });

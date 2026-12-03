@@ -9,14 +9,17 @@ import {
   extractRetryAfter,
   type McpError,
 } from '../types/errors.js';
-import { type Result, ok, err } from '../types/result.js';
+import { type Err, type Ok, ok, err } from '../types/result.js';
+import { assertSessionCurrent } from '../auth/session-store.js';
 
 /** Options for HTTP requests. */
 export interface HttpOptions extends Omit<RequestInit, 'signal'> {
   /** Timeout in milliseconds (default: 30000). */
   timeoutMs?: number;
-  /** Maximum retry attempts (default: 3). */
+  /** Maximum total attempts, including the initial request (default: 3). */
   maxRetries?: number;
+  /** Allow retrying a read-only POST if a successful response body stalls. */
+  readOnly?: boolean;
   /** Base delay for exponential backoff in ms (default: 1000). */
   retryBaseDelayMs?: number;
   /** Maximum delay between retries in ms (default: 10000). */
@@ -30,6 +33,9 @@ export interface HttpResponse<T = unknown> {
   data: T;
 }
 
+type ResponseMetadata = Pick<Response, 'status' | 'headers'>;
+type HttpResult<T> = Ok<HttpResponse<T>> | (Err & { response?: ResponseMetadata });
+
 /** Rate limit state tracking. */
 let rateLimitedUntil: number | null = null;
 
@@ -39,14 +45,17 @@ let rateLimitedUntil: number | null = null;
 export async function httpRequest<T = unknown>(
   url: string,
   options: HttpOptions = {}
-): Promise<Result<HttpResponse<T>>> {
+): Promise<HttpResult<T>> {
   const {
     timeoutMs = 30000,
     maxRetries = 3,
     retryBaseDelayMs = 1000,
     retryMaxDelayMs = 10000,
+    readOnly,
     ...fetchOptions
   } = options;
+  const method = fetchOptions.method?.toUpperCase() ?? 'GET';
+  const replayAfterAcknowledgment = readOnly === true || method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
 
   // Check rate limit state
   if (rateLimitedUntil && Date.now() < rateLimitedUntil) {
@@ -61,8 +70,9 @@ export async function httpRequest<T = unknown>(
   let lastError: McpError | null = null;
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    assertSessionCurrent();
     try {
-      const result = await fetchWithTimeout<T>(url, fetchOptions, timeoutMs);
+      const result = await fetchWithTimeout<T>(url, fetchOptions, timeoutMs, replayAfterAcknowledgment);
       
       if (result.ok) {
         return result;
@@ -73,6 +83,7 @@ export async function httpRequest<T = unknown>(
       // Handle rate limiting
       if (result.error.code === ErrorCode.RATE_LIMITED && result.error.retryAfterMs) {
         rateLimitedUntil = Date.now() + result.error.retryAfterMs;
+        return result;
       }
 
       // Don't retry non-retryable errors
@@ -117,41 +128,25 @@ export async function httpRequest<T = unknown>(
 async function fetchWithTimeout<T>(
   url: string,
   options: RequestInit,
-  timeoutMs: number
-): Promise<Result<HttpResponse<T>>> {
+  timeoutMs: number,
+  replayAfterAcknowledgment: boolean,
+): Promise<HttpResult<T>> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  let response: Response | undefined;
 
   try {
-    const response = await fetch(url, {
+    response = await fetch(url, {
       ...options,
       signal: controller.signal,
     });
 
-    clearTimeout(timeoutId);
-
-    // Handle error responses
-    if (!response.ok) {
-      const retryAfterMs = extractRetryAfter(response.headers);
-      const errorText = await response.text().catch(() => '');
-      
-      return err(createError(
-        classifyHttpError(response.status, errorText),
-        `HTTP ${response.status}: ${errorText || response.statusText}`,
-        { retryAfterMs }
-      ));
-    }
+    const text = await response.text();
+    if (!response.ok) return httpFailure(response, text);
 
     // Parse JSON response
     const contentType = response.headers.get('content-type') || '';
-    let data: T;
-    
-    if (contentType.includes('application/json')) {
-      const text = await response.text();
-      data = text ? JSON.parse(text) as T : {} as T;
-    } else {
-      data = await response.text() as unknown as T;
-    }
+    const data = (contentType.includes('application/json') ? (text ? JSON.parse(text) : {}) : text) as T;
 
     return ok({
       status: response.status,
@@ -160,34 +155,72 @@ async function fetchWithTimeout<T>(
     });
 
   } catch (error) {
-    clearTimeout(timeoutId);
-
-    if (error instanceof Error) {
-      if (error.name === 'AbortError') {
-        return err(createError(
-          ErrorCode.TIMEOUT,
-          `Request timed out after ${timeoutMs}ms`,
-          { retryable: true }
-        ));
-      }
-
-      if (error.message.includes('ECONNRESET') || 
-          error.message.includes('ETIMEDOUT') ||
-          error.message.includes('ENOTFOUND')) {
-        return err(createError(
-          ErrorCode.NETWORK_ERROR,
-          error.message,
-          { retryable: true }
-        ));
-      }
+    const timeout = controller.signal.aborted || (error instanceof Error && error.name === 'AbortError');
+    const timeoutMessage = `Response timed out after ${timeoutMs}ms`;
+    // Definitive client rejections keep their status even if the body stalls.
+    if (response && !response.ok &&
+        (!timeout || (response.status >= 400 && response.status < 500 && response.status !== 408))) {
+      return httpFailure(response, timeout ? timeoutMessage : undefined);
     }
 
-    return err(createError(
-      ErrorCode.UNKNOWN,
-      error instanceof Error ? error.message : String(error),
-      { retryable: false }
-    ));
+    const metadata = response && { status: response.status, headers: response.headers };
+    const acknowledgedWrite = response?.ok && !replayAfterAcknowledgment;
+    if (timeout) {
+      return {
+        ok: false,
+        response: metadata,
+        error: createError(
+          ErrorCode.TIMEOUT,
+          acknowledgedWrite
+            ? 'The service acknowledged the request, but the response body timed out. Check the result before trying again.'
+            : timeoutMessage,
+          acknowledgedWrite
+            ? { retryable: false, suggestions: ['Check Teams for the result before trying again'] }
+            : {},
+        ),
+      };
+    }
+
+    if (error instanceof Error && (
+      error.message.includes('ECONNRESET') ||
+      error.message.includes('ETIMEDOUT') ||
+      error.message.includes('ENOTFOUND')
+    )) {
+      return {
+        ok: false,
+        response: metadata,
+        error: createError(
+          ErrorCode.NETWORK_ERROR,
+          acknowledgedWrite ? 'The service acknowledged the request, but the response body could not be read.' : error.message,
+          acknowledgedWrite ? { retryable: false, suggestions: ['Check Teams for the result before trying again'] } : {},
+        ),
+      };
+    }
+
+    return {
+      ok: false,
+      response: metadata,
+      error: createError(
+        ErrorCode.UNKNOWN,
+        error instanceof Error ? error.message : String(error),
+        { retryable: false },
+      ),
+    };
+  } finally {
+    clearTimeout(timeoutId);
   }
+}
+
+function httpFailure(response: Response, text = ''): HttpResult<never> {
+  return {
+    ok: false,
+    response: { status: response.status, headers: response.headers },
+    error: createError(
+      classifyHttpError(response.status, text),
+      `HTTP ${response.status}: ${text || response.statusText}`,
+      { retryAfterMs: extractRetryAfter(response.headers) }
+    ),
+  };
 }
 
 /**

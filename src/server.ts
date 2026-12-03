@@ -18,8 +18,11 @@ import {
 
 // Auth modules
 import {
+  SessionChangedError,
+  assertSessionCurrent,
   hasSessionState,
   isSessionLikelyExpired,
+  withCurrentSession,
 } from './auth/session-store.js';
 import { getUserProfile } from './auth/token-extractor.js';
 import { getAuthCapabilities } from './tools/auth-tools.js';
@@ -29,7 +32,7 @@ import { refreshTokensViaBrowser } from './auth/token-refresh.js';
 import { getFavorites } from './api/csa-api.js';
 
 // Tool registry
-import { getToolDefinitions, invokeTool } from './tools/registry.js';
+import { getToolDefinitions, invokeTool, isReadOnlyToolCall } from './tools/registry.js';
 
 // Types
 import { ErrorCode, createError, type McpError } from './types/errors.js';
@@ -89,6 +92,14 @@ export class TeamsServer {
 
   /** Auth tool names that should not trigger auto-login retry. */
   private static readonly AUTH_TOOL_NAMES = new Set(['teams_login', 'teams_status']);
+
+  private sessionChanged() {
+    return this.formatError(createError(
+      ErrorCode.AUTH_INTERACTION_REQUIRED,
+      'The Teams session changed during this call. Check the active account and whether the operation completed before trying again.',
+      { retryable: false, suggestions: ['Read teams://me/profile to verify the active account'] },
+    ));
+  }
 
   // ───────────────────────────────────────────────────────────────────────────
   // Server Creation
@@ -156,7 +167,11 @@ export class TeamsServer {
         }
 
         case 'teams://me/favorites': {
-          const result = await getFavorites();
+          const result = await withCurrentSession(async () => {
+            const favorites = await getFavorites();
+            assertSessionCurrent();
+            return favorites;
+          });
           return {
             contents: [
               {
@@ -203,32 +218,37 @@ export class TeamsServer {
     });
 
     // Handle tool calls (with auto-login retry for auth errors)
-    server.setRequestHandler(CallToolRequestSchema, async (request) => {
-      const { name, arguments: args } = request.params;
+    server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
+      const { name, arguments: args = {} } = request.params;
 
       try {
-        const result = await invokeTool(name, args);
+        const isAuthTool = TeamsServer.AUTH_TOOL_NAMES.has(name);
+        const execute = async (identity: string | null) => {
+          const result = await invokeTool(name, args);
+          const readOnly = isReadOnlyToolCall(name, args);
+          if (result.success) {
+            if (readOnly) assertSessionCurrent();
+            return this.formatSuccess(result.data);
+          }
 
-        if (result.success) {
-          return this.formatSuccess(result.data);
-        }
-
-        // Auto-login retry for auth errors (skip for login/status tools themselves)
-        const isAuthError = result.error.code === ErrorCode.AUTH_REQUIRED || result.error.code === ErrorCode.AUTH_EXPIRED;
-        if (isAuthError && !TeamsServer.AUTH_TOOL_NAMES.has(name)) {
+          const isAuthError = result.error.code === ErrorCode.AUTH_REQUIRED || result.error.code === ErrorCode.AUTH_EXPIRED;
+          if (isAuthTool || !isAuthError || signal.aborted) return this.formatError(result.error);
+          assertSessionCurrent();
           log.warn('auto-login', `Tool '${name}' returned ${result.error.code}, attempting automatic re-authentication...`);
-          // HTTP refresh, then headless browser SSO; concurrent calls share one attempt
           const refresh = await refreshTokensViaBrowser();
-
+          assertSessionCurrent();
+          if (signal.aborted) return this.formatError(result.error);
           if (refresh.ok) {
+            // Never replay an invocation that did not initiate under a known account.
+            if (identity === null) return this.sessionChanged();
             log.info('auto-login', 'Re-authentication succeeded, retrying tool...');
-            const retryResult = await invokeTool(name, args);
-            if (retryResult.success) {
-              return this.formatSuccess(retryResult.data);
+            const retry = await invokeTool(name, args);
+            if (retry.success) {
+              if (readOnly) assertSessionCurrent();
+              return this.formatSuccess(retry.data);
             }
-            // Retry also failed after successful re-auth — log for diagnostics
-            log.error('auto-login', `Retry failed after successful re-authentication: ${retryResult.error.message}`);
-            return this.formatError(retryResult.error);
+            log.error('auto-login', `Retry failed after successful re-authentication: ${retry.error.message}`);
+            return this.formatError(retry.error);
           }
 
           log.error('auto-login', refresh.error.message);
@@ -236,10 +256,10 @@ export class TeamsServer {
             ...result.error,
             message: `${result.error.message} Automatic re-authentication failed: ${refresh.error.message}`,
           });
-        }
-
-        return this.formatError(result.error);
+        };
+        return await (isAuthTool ? execute(null) : withCurrentSession(({ identity }) => execute(identity)));
       } catch (error) {
+        if (error instanceof SessionChangedError) return this.sessionChanged();
         const message = error instanceof Error ? error.message : String(error);
 
         return this.formatError(createError(

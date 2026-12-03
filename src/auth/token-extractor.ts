@@ -9,14 +9,15 @@
 import {
   readSessionState,
   writeSessionState,
-  readTokenCache,
-  writeTokenCache,
+  clearSessionState,
+  readSessionSnapshot,
   getTeamsOrigin,
   type SessionState,
 } from './session-store.js';
+import { belongsToPrincipal, msalCredentialKey, resolveTeamsPrincipal, teamsCookieToken } from './session-principal.js';
 import { parseJwtProfile, type UserProfile } from '../utils/parsers.js';
 import { decodeJwtPayload } from '../utils/parsers-people.js';
-import { MRI_TYPE_PREFIX, ORGID_PREFIX, MRI_ORGID_PREFIX, ASSIGNMENTS_APP_ID, GRAPH_AUDIENCES } from '../constants.js';
+import { MRI_ORGID_PREFIX, ASSIGNMENTS_APP_ID, GRAPH_AUDIENCES } from '../constants.js';
 import { parseTrustedTeamsUrl, TEAMS_ORIGINS } from '../utils/teams-url.js';
 
 export { decodeJwtPayload };
@@ -24,15 +25,6 @@ export { decodeJwtPayload };
 // ============================================================================
 // JWT Utilities
 // ============================================================================
-
-/**
- * Gets the expiry date from a JWT token's `exp` claim.
- */
-function getJwtExpiry(token: string): Date | null {
-  const payload = decodeJwtPayload(token);
-  if (!payload?.exp || typeof payload.exp !== 'number') return null;
-  return new Date(payload.exp * 1000);
-}
 
 /**
  * Checks if a string looks like a JWT (starts with 'ey').
@@ -45,14 +37,24 @@ function isJwtToken(value: unknown): value is string {
 // Session Helpers
 // ============================================================================
 
-/** localStorage entry from Teams origin. */
-type LocalStorageEntry = { name: string; value: string };
-
-/** Teams origin localStorage entries, or [] when there is no session. */
-function teamsLocalStorage(state?: SessionState): LocalStorageEntry[] {
-  const sessionState = state ?? readSessionState();
-  if (!sessionState) return [];
-  return getTeamsOrigin(sessionState)?.localStorage ?? [];
+/** Credential selection and profile selection share the exact same identity evidence. */
+function* credentials(state: SessionState | null) {
+  const principal = state && resolveTeamsPrincipal(state);
+  if (!state || !principal) return;
+  for (const origin of state.origins ?? []) {
+    if (!TEAMS_ORIGINS.includes(origin.origin)) continue;
+    for (const item of origin.localStorage ?? []) {
+      if (!item.value?.trimStart().startsWith('{')) continue;
+      let entry;
+      try { entry = JSON.parse(item.value); } catch { continue; }
+      if (typeof entry.secret !== 'string' || entry.credentialType === 'RefreshToken') continue;
+      const payload = decodeJwtPayload(entry.secret);
+      if (belongsToPrincipal(entry, payload, principal) ||
+          (principal.home && msalCredentialKey(item.name)?.homeAccountId.toLowerCase() === principal.home)) {
+        yield { name: item.name, entry, payload, principal };
+      }
+    }
+  }
 }
 
 // ============================================================================
@@ -65,11 +67,15 @@ export interface SubstrateTokenInfo {
   expiry: Date;
 }
 
-/** Cookie-based auth for messaging APIs. */
-export interface MessageAuthInfo {
+/** The same-account Skype cookie shared by several Teams APIs. */
+export interface SkypeAuthInfo {
   skypeToken: string;
-  authToken: string;
   userMri: string;
+}
+
+/** Chatsvc also requires the messaging bearer cookie. */
+export interface MessageAuthInfo extends SkypeAuthInfo {
+  authToken: string;
 }
 
 // ============================================================================
@@ -81,22 +87,15 @@ export interface MessageAuthInfo {
  * `payload` is the decoded JWT payload of the entry's secret.
  */
 function bestJwt(
-  state: SessionState | undefined,
+  state: SessionState | null,
   match: (entry: { credentialType?: string; target?: string }, payload: Record<string, unknown>) => boolean,
 ): SubstrateTokenInfo | null {
   let best: SubstrateTokenInfo | null = null;
-  for (const item of teamsLocalStorage(state)) {
-    try {
-      const entry = JSON.parse(item.value);
-      if (!isJwtToken(entry.secret)) continue;
-      const payload = decodeJwtPayload(entry.secret);
-      if (!payload || typeof payload.exp !== 'number' || !match(entry, payload)) continue;
-      const expiry = new Date(payload.exp * 1000);
-      if (expiry.getTime() <= Date.now()) continue;
-      if (!best || expiry > best.expiry) best = { token: entry.secret, expiry };
-    } catch {
-      continue;
-    }
+  for (const { entry, payload } of credentials(state)) {
+    if (!isJwtToken(entry.secret) || !payload || typeof payload.exp !== 'number' || !match(entry, payload)) continue;
+    const expiry = new Date(payload.exp * 1000);
+    if (expiry.getTime() <= Date.now()) continue;
+    if (!best || expiry > best.expiry) best = { token: entry.secret, expiry };
   }
   return best;
 }
@@ -111,43 +110,19 @@ function bestJwt(
  *   - outlook.office.com/search/SubstrateSearch-Internal.ReadWrite (some Enterprise tenants)
  * Matched case-insensitively: MSAL.js v4 can store the scope lowercased.
  */
-export function extractSubstrateToken(state?: SessionState): SubstrateTokenInfo | null {
+export function extractSubstrateToken(state: SessionState | null = readSessionState()): SubstrateTokenInfo | null {
   return bestJwt(state, entry => entry.target?.toLowerCase().includes('substratesearch') ?? false);
-}
-
-// ============================================================================
-// Cached Token Access
-// ============================================================================
-
-/**
- * Gets a valid Substrate token, either from cache or by extracting from session.
- */
-export function getValidSubstrateToken(): string | null {
-  const cache = readTokenCache();
-  if (cache && cache.substrateTokenExpiry > Date.now()) {
-    return cache.substrateToken;
-  }
-
-  const extracted = extractSubstrateToken();
-  if (!extracted) return null;
-
-  writeTokenCache({
-    substrateToken: extracted.token,
-    substrateTokenExpiry: extracted.expiry.getTime(),
-    extractedAt: Date.now(),
-  });
-  return extracted.token;
 }
 
 /**
  * Gets Substrate token status for diagnostics.
  */
-export function getSubstrateTokenStatus(): {
+export function getSubstrateTokenStatus(state: SessionState | null = readSessionState()): {
   hasToken: boolean;
   expiresAt?: string;
   minutesRemaining?: number;
 } {
-  const extracted = extractSubstrateToken();
+  const extracted = extractSubstrateToken(state);
   if (!extracted) return { hasToken: false };
   return {
     hasToken: true,
@@ -168,7 +143,7 @@ export function getSubstrateTokenStatus(): {
  * Select AccessToken entries by the JWT audience, since Microsoft Graph uses
  * the same EduAssignments permission names for a different resource.
  */
-export function extractAssignmentsToken(state?: SessionState): SubstrateTokenInfo | null {
+export function extractAssignmentsToken(state: SessionState | null = readSessionState()): SubstrateTokenInfo | null {
   return extractTokenByAudience([ASSIGNMENTS_APP_ID], state);
 }
 
@@ -176,43 +151,34 @@ export function extractAssignmentsToken(state?: SessionState): SubstrateTokenInf
  * Extracts a Microsoft Graph token from session state. Teams web caches one for
  * its own client; the on-demand refresh (`refreshTokensViaHttp('graph')`) renews it.
  */
-export function extractGraphToken(state?: SessionState): SubstrateTokenInfo | null {
+export function extractGraphToken(state: SessionState | null = readSessionState()): SubstrateTokenInfo | null {
   return extractTokenByAudience(GRAPH_AUDIENCES, state);
 }
 
 /** Longest-lived unexpired AccessToken whose JWT audience is one of `audiences`. */
-function extractTokenByAudience(audiences: readonly string[], state?: SessionState): SubstrateTokenInfo | null {
+function extractTokenByAudience(audiences: readonly string[], state: SessionState | null): SubstrateTokenInfo | null {
   return bestJwt(state, (entry, payload) =>
     entry.credentialType === 'AccessToken' && audiences.includes(String(payload.aud)));
 }
 
 /** Remove only the rejected credential; leave other API tokens untouched. */
 export function invalidateAccessToken(token: string): void {
-  const state = readSessionState();
+  const { state, revision } = readSessionSnapshot();
   if (!state) return;
-  const origin = getTeamsOrigin(state);
-  if (!origin) return;
-  origin.localStorage = origin.localStorage.filter(item => {
-    try {
-      return JSON.parse(item.value).secret !== token;
-    } catch {
-      return true;
+  let changed = false;
+  for (const origin of state.origins) {
+    if (!TEAMS_ORIGINS.includes(origin.origin)) continue;
+    const keep = origin.localStorage.filter(item => {
+      try { return JSON.parse(item.value).secret !== token; } catch { return true; }
+    });
+    if (keep.length !== origin.localStorage.length) {
+      origin.localStorage = keep;
+      changed = true;
     }
-  });
-  writeSessionState(state);
-}
-
-/**
- * Gets a valid EDU Assignments token from the session, or null. Refreshed on
- * demand by `refreshTokensViaHttp('assignments')`.
- */
-export function getValidAssignmentsToken(): string | null {
-  return extractAssignmentsToken()?.token ?? null;
-}
-
-/** Gets a valid Microsoft Graph token from the session, or null. */
-export function getValidGraphToken(): string | null {
-  return extractGraphToken()?.token ?? null;
+  }
+  if (!changed) return;
+  if (resolveTeamsPrincipal(state)) writeSessionState(state, revision, 'update');
+  else clearSessionState(revision);
 }
 
 /**
@@ -221,7 +187,7 @@ export function getValidGraphToken(): string | null {
  * This token is required for the calendar/meetings API (mt/part endpoints).
  * It has scope: https://api.spaces.skype.com/Authorization.ReadWrite
  */
-export function extractSkypeSpacesToken(state?: SessionState): string | null {
+export function extractSkypeSpacesToken(state: SessionState | null = readSessionState()): string | null {
   return bestJwt(state, entry => entry.target?.includes('api.spaces.skype.com') ?? false)?.token ?? null;
 }
 
@@ -273,9 +239,14 @@ function parseDiscoveryEndpoint(value: unknown): URL | null {
  * which ensures compatibility with GCC/GCC-High tenants that may use different
  * base URLs (e.g., teams.microsoft.us).
  */
-export function extractRegionConfig(state?: SessionState): RegionConfig | null {
-  for (const item of teamsLocalStorage(state)) {
+export function extractRegionConfig(state: SessionState | null = readSessionState()): RegionConfig | null {
+  const principal = state && resolveTeamsPrincipal(state);
+  if (!state || !principal) return null;
+  for (const item of getTeamsOrigin(state)?.localStorage ?? []) {
     if (!item.name.includes('DISCOVER-REGION-GTM')) continue;
+    const owner = item.name.match(/^tmp\.auth\.v1\.(.+)\.Discover\.DISCOVER-REGION-GTM$/i)?.[1].toLowerCase().replace(/^(?:8:)?orgid:/, '');
+    if (owner && owner !== principal.account && owner !== `${principal.account}.${principal.tenant}` &&
+        owner !== `${principal.account}@${principal.tenant}`) continue;
 
     try {
       const data = JSON.parse(item.value) as { item?: Record<string, unknown> };
@@ -334,118 +305,73 @@ export function extractRegionConfig(state?: SessionState): RegionConfig | null {
  * Extracts authentication info needed for messaging API.
  * Unlike other APIs, messaging uses cookies rather than localStorage tokens.
  */
-export function extractMessageAuth(state?: SessionState): MessageAuthInfo | null {
-  const sessionState = state ?? readSessionState();
-  if (!sessionState) return null;
-
-  const cookies = sessionState.cookies ?? [];
-  const teamsCookies = cookies.filter(c => c.domain?.includes('teams.microsoft.com'));
-
-  // Extract the two required cookies
-  const skypeToken = teamsCookies.find(c => c.name === 'skypetoken_asm')?.value ?? null;
-  const rawAuthToken = teamsCookies.find(c => c.name === 'authtoken')?.value ?? null;
-  
-  if (!skypeToken || !rawAuthToken) return null;
-
-  // Decode authtoken (URL-encoded, may have 'Bearer=' prefix)
-  let authToken = decodeURIComponent(rawAuthToken);
-  if (authToken.startsWith('Bearer=')) {
-    authToken = authToken.substring(7);
+function selectMessageCookies(state: SessionState | null) {
+  const principal = state && resolveTeamsPrincipal(state);
+  if (!state || !principal) return null;
+  const now = Date.now() / 1000;
+  const best: Record<string, { token: string; expires: number }> = {};
+  for (const cookie of state.cookies) {
+    const token = teamsCookieToken(cookie);
+    if (!token) continue;
+    const claims = decodeJwtPayload(token);
+    if (!belongsToPrincipal({}, claims, principal)) continue;
+    const expires = Math.min(
+      typeof claims?.exp === 'number' ? claims.exp : Infinity,
+      cookie.expires !== undefined && cookie.expires >= 0 ? cookie.expires : Infinity,
+    );
+    if (expires <= now) continue;
+    const previous = best[cookie.name];
+    if (!previous || (Number.isFinite(expires) && (!Number.isFinite(previous.expires) || expires > previous.expires))) {
+      best[cookie.name] = { token, expires };
+    }
   }
+  const skype = best.skypetoken_asm;
+  const bearer = best.authtoken;
+  return { skype, bearer, userMri: `${MRI_ORGID_PREFIX}${principal.account}` };
+}
 
-  // Extract userMri from skypeToken's skypeid claim, or fall back to authToken's oid
-  const userMri = extractMriFromSkypeToken(skypeToken) 
-    ?? extractMriFromAuthToken(authToken);
+/** A Skype cookie is enough for APIs that use their own separate bearer. */
+export function extractSkypeAuth(state: SessionState | null = readSessionState()): SkypeAuthInfo | null {
+  const selected = selectMessageCookies(state);
+  return selected?.skype ? { skypeToken: selected.skype.token, userMri: selected.userMri } : null;
+}
 
-  if (!userMri) return null;
-
-  return { skypeToken, authToken, userMri };
+export function extractMessageAuth(state: SessionState | null = readSessionState()): MessageAuthInfo | null {
+  const selected = selectMessageCookies(state);
+  if (!selected?.skype || !selected.bearer) return null;
+  return { skypeToken: selected.skype.token, authToken: selected.bearer.token, userMri: selected.userMri };
 }
 
 /**
  * Gets messaging token status for diagnostics.
- * The skypetoken_asm cookie is a JWT with an exp claim.
+ * Availability is bounded by the earlier expiry of the two required credentials.
  */
-export function getMessageAuthStatus(): {
+export function getMessageAuthStatus(state: SessionState | null = readSessionState()): {
   hasToken: boolean;
   expiresAt?: string;
   minutesRemaining?: number;
 } {
-  const sessionState = readSessionState();
-  if (!sessionState) {
-    return { hasToken: false };
-  }
-
-  const cookies = sessionState.cookies ?? [];
-  const skypeToken = cookies.find(
-    c => c.domain?.includes('teams.microsoft.com') && c.name === 'skypetoken_asm'
-  )?.value;
-
-  if (!skypeToken) {
-    return { hasToken: false };
-  }
-
-  const expiry = getJwtExpiry(skypeToken);
-  if (!expiry) {
-    // Token exists but can't parse expiry - assume valid
-    return { hasToken: true };
-  }
-
-  const now = Date.now();
-  const expiryMs = expiry.getTime();
-
+  const selected = selectMessageCookies(state);
+  if (!selected?.skype || !selected.bearer) return { hasToken: false };
+  const expires = Math.min(selected.skype.expires, selected.bearer.expires);
+  if (!Number.isFinite(expires)) return { hasToken: true };
+  const expiry = new Date(expires * 1000);
   return {
-    hasToken: expiryMs > now,
+    hasToken: true,
     expiresAt: expiry.toISOString(),
-    minutesRemaining: Math.max(0, Math.round((expiryMs - now) / 1000 / 60)),
+    minutesRemaining: Math.round((expiry.getTime() - Date.now()) / 60000),
   };
-}
-
-function extractMriFromSkypeToken(token: string): string | null {
-  const payload = decodeJwtPayload(token);
-  if (typeof payload?.skypeid !== 'string') return null;
-  
-  // The skypeid claim may be 'orgid:guid' without the '8:' prefix
-  // Ensure we return the full MRI format '8:orgid:guid'
-  const skypeid = payload.skypeid;
-  if (skypeid.startsWith(MRI_TYPE_PREFIX)) {
-    return skypeid;
-  } else if (skypeid.startsWith(ORGID_PREFIX)) {
-    return `${MRI_TYPE_PREFIX}${skypeid}`;
-  }
-  return skypeid;
-}
-
-function extractMriFromAuthToken(token: string): string | null {
-  const payload = decodeJwtPayload(token);
-  return typeof payload?.oid === 'string' ? `${MRI_ORGID_PREFIX}${payload.oid}` : null;
 }
 
 /**
  * Extracts the CSA token for the conversationFolders API.
  * The token may be cached on another trusted Teams origin after a host migration.
  */
-export function extractCsaToken(state?: SessionState): string | null {
-  const sessionState = state ?? readSessionState();
-  if (!sessionState) return null;
-
-  for (const origin of sessionState.origins ?? []) {
-    if (!TEAMS_ORIGINS.includes(origin.origin)) continue;
-    for (const item of origin.localStorage ?? []) {
-      // Skip temporary entries, look for chatsvcagg tokens
-      if (item.name.startsWith('tmp.')) continue;
-      if (!item.name.includes('chatsvcagg.teams.microsoft.com')) continue;
-
-      try {
-        const entry = JSON.parse(item.value) as { secret?: string; expiresOn?: string };
-        if (!entry.secret) continue;
-        const expiry = getJwtExpiry(entry.secret)?.getTime() ?? Number(entry.expiresOn) * 1000;
-        if (expiry <= Date.now()) continue;
-        return entry.secret;
-      } catch {
-        // Ignore parse errors
-      }
-    }
+export function extractCsaToken(state: SessionState | null = readSessionState()): string | null {
+  for (const { name, entry, payload } of credentials(state)) {
+    if (name.startsWith('tmp.') || !name.includes('chatsvcagg.teams.microsoft.com')) continue;
+    const expiry = Number(payload?.exp ?? entry.expiresOn) * 1000;
+    if (expiry > Date.now()) return entry.secret;
   }
 
   return null;
@@ -458,36 +384,18 @@ export function extractCsaToken(state?: SessionState): string | null {
 /**
  * Gets the current user's profile from cached JWT tokens.
  */
-export function getUserProfile(state?: SessionState): UserProfile | null {
-  for (const item of teamsLocalStorage(state)) {
-    try {
-      const entry = JSON.parse(item.value);
-      if (!isJwtToken(entry.secret)) continue;
-      const payload = decodeJwtPayload(entry.secret);
-      const profile = payload && parseJwtProfile(payload);
-      if (profile) return profile;
-    } catch {
-      continue;
-    }
+export function getUserProfile(state: SessionState | null = readSessionState()): UserProfile | null {
+  for (const { payload, principal } of credentials(state)) {
+    const profile = payload && parseJwtProfile(payload);
+    if (profile) return { ...profile, tenantId: principal.tenant };
   }
   return null;
 }
 
 /**
  * Gets user's display name from session state.
- * Searches localStorage entries first, then falls back to JWT claims.
+ * Only accept names from an attributable token, not arbitrary cached contacts.
  */
-export function getUserDisplayName(state?: SessionState): string | null {
-  for (const item of teamsLocalStorage(state)) {
-    // Quick filter before parsing
-    if (!item.value?.includes('displayName') && !item.value?.includes('givenName')) continue;
-    try {
-      const entry = JSON.parse(item.value);
-      if (entry.displayName) return entry.displayName;
-      if (entry.name?.displayName) return entry.name.displayName;
-    } catch {
-      continue;
-    }
-  }
+export function getUserDisplayName(state: SessionState | null = readSessionState()): string | null {
   return getUserProfile(state)?.displayName ?? null;
 }

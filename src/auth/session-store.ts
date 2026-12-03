@@ -10,12 +10,14 @@
  * to ensure consistency regardless of how the server is invoked (npx, global install, etc.).
  */
 
-import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import * as os from 'os';
 import * as path from 'path';
 import lockfile from 'proper-lockfile';
-import { encrypt, decrypt } from './crypto.js';
+import { encrypt, decrypt, type EncryptedData } from './crypto.js';
+import { resolveTeamsPrincipal } from './session-principal.js';
 import { decodeJwtPayload } from '../utils/parsers-people.js';
 import { decryptStorageState } from './msal-cache-crypto.js';
 import { SESSION_EXPIRY_HOURS } from '../constants.js';
@@ -31,7 +33,6 @@ export const CONFIG_DIR = process.platform === 'win32'
   ? path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'teams-mcp-server')
   : path.join(os.homedir(), '.teams-mcp-server');
 export const SESSION_STATE_PATH = path.join(CONFIG_DIR, 'session-state.json');
-export const TOKEN_CACHE_PATH = path.join(CONFIG_DIR, 'token-cache.json');
 
 /** File permission mode: owner read/write only. */
 const SECURE_FILE_MODE = 0o600;
@@ -53,6 +54,7 @@ function rethrowAfterCleanup(error: unknown, cleanup: () => void): never {
 }
 
 function withCredentialFileLock(operation: () => void): void {
+  fs.mkdirSync(path.dirname(CONFIG_DIR), { recursive: true, mode: 0o700 });
   // The lock is a sibling of CONFIG_DIR, so forceNew cannot delete it.
   // Do not take over based on age: a suspended writer might still own the lock.
   const deadline = performance.now() + CREDENTIAL_LOCK_WAIT_MS;
@@ -114,101 +116,167 @@ export interface SessionState {
   }>;
 }
 
-/** Token cache structure. */
-export interface TokenCache {
-  substrateToken: string;
-  substrateTokenExpiry: number;
-  extractedAt: number;
+export class SessionChangedError extends Error {
+  constructor() { super('The Teams session changed. Retry the operation with the current account.'); }
 }
 
-/**
- * Writes data securely with encryption and file permissions.
- */
-function writeSecure(filePath: string, data: unknown): void {
-  fs.mkdirSync(path.dirname(CONFIG_DIR), { recursive: true, mode: 0o700 });
-  withCredentialFileLock(() => {
-    ensureConfigDir();
-    const encrypted = encrypt(JSON.stringify(data, null, 2));
-    const tempPath = `${filePath}.${randomUUID()}.tmp`;
-    const fd = fs.openSync(tempPath, 'wx', SECURE_FILE_MODE);
+interface DiskRecord {
+  revision: string;
+  /** Legacy records start their own lineage at their first observed revision. */
+  generation?: string;
+  state: EncryptedData | null;
+}
+
+export interface SessionSnapshot {
+  revision: string;
+  generation: string;
+  identity: string | null;
+  state: SessionState | null;
+}
+
+type SessionScope = Pick<SessionSnapshot, 'generation' | 'identity'>;
+const expectedSession = new AsyncLocalStorage<SessionScope>();
+const transaction = new AsyncLocalStorage<{ revision: string }>();
+
+/** Caller holds the credential-file lock through the compare and atomic replacement. */
+function writeRecord(state: SessionState | null, generation?: string): void {
+  const revision = randomUUID();
+  ensureConfigDir();
+  const record: DiskRecord = { revision, generation: generation ?? revision, state: state && encrypt(JSON.stringify(state)) };
+  const tempPath = `${SESSION_STATE_PATH}.${revision}.tmp`;
+  const fd = fs.openSync(tempPath, 'wx', SECURE_FILE_MODE);
+  try {
     try {
-      try {
-        fs.writeFileSync(fd, JSON.stringify(encrypted, null, 2), 'utf8');
-        if (process.platform !== 'win32') fs.fchmodSync(fd, SECURE_FILE_MODE);
-        fs.fsyncSync(fd);
-      } catch (error) {
-        rethrowAfterCleanup(error, () => fs.closeSync(fd));
-      }
-      fs.closeSync(fd);
-      fs.renameSync(tempPath, filePath);
+      fs.writeFileSync(fd, JSON.stringify(record), 'utf8');
+      if (process.platform !== 'win32') fs.fchmodSync(fd, SECURE_FILE_MODE);
+      fs.fsyncSync(fd);
     } catch (error) {
-      rethrowAfterCleanup(error, () => fs.rmSync(tempPath, { force: true }));
+      rethrowAfterCleanup(error, () => fs.closeSync(fd));
     }
-  });
+    fs.closeSync(fd);
+    fs.renameSync(tempPath, SESSION_STATE_PATH);
+  } catch (error) {
+    rethrowAfterCleanup(error, () => fs.rmSync(tempPath, { force: true }));
+  }
+  const active = transaction.getStore();
+  if (active) active.revision = revision;
 }
 
-/**
- * Reads and decrypts data. Returns null if missing or undecryptable
- * (different machine, corrupted).
- */
-function readSecure<T>(filePath: string): T | null {
+function readDiskRecord(): DiskRecord {
   let contents: string;
   try {
     // Atomic replacement lets a reader see a complete snapshot without waiting.
-    contents = fs.readFileSync(filePath, 'utf8');
+    contents = fs.readFileSync(SESSION_STATE_PATH, 'utf8');
   } catch (error) {
-    if (hasCode(error, 'ENOENT')) return null;
+    if (hasCode(error, 'ENOENT')) return { revision: 'missing', state: null };
     throw error;
   }
   try {
-    return JSON.parse(decrypt(JSON.parse(contents))) as T;
-  } catch (error) {
-    log.error('session-store', `Failed to read ${filePath}: ${error instanceof Error ? error.message : error}`);
-    return null;
+    const record = JSON.parse(contents);
+    if (typeof record?.revision === 'string' && 'state' in record) return record;
+    // Legacy encrypted storageState: its ciphertext identifies this particular publication.
+    return { revision: createHash('sha256').update(contents).digest('hex'), state: record };
+  } catch {
+    log.error('session-store', 'Saved Teams session is unreadable.');
+    return { revision: createHash('sha256').update(contents).digest('hex'), state: null };
   }
 }
 
-function clearCredentialFiles(target: string, recursive = false): void {
-  // A missing parent means neither the credential files nor their lock exist.
-  try {
-    fs.statSync(path.dirname(CONFIG_DIR));
-  } catch (error) {
-    if (hasCode(error, 'ENOENT')) return;
-    throw error;
+function unpack(record: DiskRecord): SessionSnapshot {
+  let state: SessionState | null = null;
+  if (record.state) {
+    try {
+      state = JSON.parse(decrypt(record.state));
+      if (state) decryptStorageState(state);
+    } catch {
+      log.error('session-store', 'Saved Teams session could not be decrypted.');
+      state = null;
+    }
   }
-  withCredentialFileLock(() => fs.rmSync(target, { force: true, recursive }));
+  const identity = state ? resolveTeamsPrincipal(state)?.key ?? null : null;
+  return { revision: record.revision, generation: record.generation ?? record.revision, identity, state: identity ? state : null };
 }
 
-/**
- * Checks if session state file exists.
- */
+/** Bind a call to its initiating generation, without holding a lock over I/O. */
+export function withCurrentSession<T>(operation: (session: SessionScope) => T): T {
+  const { generation, identity } = readSessionSnapshot();
+  const session = { generation, identity };
+  return expectedSession.run(session, () => operation(session));
+}
+
+/** Check before dispatching a request that may already hold a copied credential. */
+export function assertSessionCurrent(revision?: string): void {
+  const bound = expectedSession.getStore();
+  if (!bound && revision === undefined) return;
+  const record = readDiskRecord();
+  assertRevision(record.revision, revision);
+  assertGeneration(record, bound);
+}
+
+function assertGeneration(record: DiskRecord, bound: SessionScope | undefined): void {
+  if (bound && (record.generation ?? record.revision) !== bound.generation) throw new SessionChangedError();
+}
+
+function assertRevision(revision: string, expected = transaction.getStore()?.revision): void {
+  if (expected !== undefined && revision !== expected) throw new SessionChangedError();
+}
+
+export function readSessionSnapshot(): SessionSnapshot {
+  const record = readDiskRecord();
+  assertRevision(record.revision);
+  const bound = expectedSession.getStore();
+  assertGeneration(record, bound);
+  const snapshot = unpack(record);
+  if (bound && snapshot.identity !== bound.identity) throw new SessionChangedError();
+  return snapshot;
+}
+
+/** Fence multi-step recovery, including transitions from HTTP to a browser.
+ * Our own successful publications advance the fence; other writers never do. */
+export function withSessionTransaction<T>(operation: () => T, revision = readDiskRecord().revision): T {
+  const active = transaction.getStore();
+  if (active) {
+    assertRevision(revision, active.revision);
+    return operation();
+  }
+  return transaction.run({ revision }, operation);
+}
+
 export function hasSessionState(): boolean {
-  return fs.existsSync(SESSION_STATE_PATH);
+  return readDiskRecord().state !== null;
 }
 
 /**
  * Reads the session state.
  */
 export function readSessionState(): SessionState | null {
-  const state = readSecure<SessionState>(SESSION_STATE_PATH);
-  // Sessions saved before MSAL v4 decryption was added may still hold
-  // encrypted entries next to their key cookie; decrypt them in memory.
-  if (state) decryptStorageState(state);
-  return state;
+  return readSessionSnapshot().state;
 }
 
 /**
  * Writes the session state securely.
  */
-export function writeSessionState(state: SessionState): void {
-  writeSecure(SESSION_STATE_PATH, state);
+export function writeSessionState(state: SessionState, expectedRevision: string, mode: 'replace' | 'update' = 'replace'): void {
+  const identity = resolveTeamsPrincipal(state)?.key;
+  if (!identity) throw new Error('The Teams session does not identify one account and tenant.');
+  const bound = expectedSession.getStore();
+  if (bound && identity !== bound.identity) throw new SessionChangedError();
+  publish(state, expectedRevision, mode === 'update' ? identity : undefined);
 }
 
-/**
- * Deletes the session state file.
- */
-export function clearSessionState(): void {
-  clearCredentialFiles(SESSION_STATE_PATH);
+/** Invalidating the last attributable credential must leave no usable session. */
+export function clearSessionState(expectedRevision: string): void {
+  publish(null, expectedRevision);
+}
+
+function publish(state: SessionState | null, expectedRevision: string, continuingIdentity?: string): void {
+  withCredentialFileLock(() => {
+    const current = readDiskRecord();
+    if (current.revision !== expectedRevision) throw new SessionChangedError();
+    assertRevision(current.revision);
+    if (continuingIdentity && unpack(current).identity !== continuingIdentity) throw new SessionChangedError();
+    writeRecord(state, continuingIdentity ? current.generation ?? current.revision : undefined);
+  });
 }
 
 /**
@@ -216,13 +284,23 @@ export function clearSessionState(): void {
  * every account ever signed in), session state and token cache.
  */
 export function clearAllLocalData(): void {
-  clearCredentialFiles(CONFIG_DIR, true);
+  withCredentialFileLock(() => {
+    assertRevision(readDiskRecord().revision);
+    // Keep a credential-free tombstone, even if reset started with no session.
+    // A browser paused before its first save must not resurrect the old login.
+    writeRecord(null);
+    for (const name of fs.readdirSync(CONFIG_DIR)) {
+      const target = path.join(CONFIG_DIR, name);
+      if (target !== SESSION_STATE_PATH) fs.rmSync(target, { recursive: true, force: true });
+    }
+  });
 }
 
 /**
  * Gets the age of the session state in hours.
  */
 export function getSessionAge(): number | null {
+  if (!hasSessionState()) return null;
   try {
     const stats = fs.statSync(SESSION_STATE_PATH);
     return (Date.now() - stats.mtimeMs) / (1000 * 60 * 60);
@@ -241,26 +319,6 @@ export function isSessionLikelyExpired(): boolean {
   return age > SESSION_EXPIRY_HOURS;
 }
 
-/**
- * Reads the token cache.
- */
-export function readTokenCache(): TokenCache | null {
-  return readSecure<TokenCache>(TOKEN_CACHE_PATH);
-}
-
-/**
- * Writes the token cache securely.
- */
-export function writeTokenCache(cache: TokenCache): void {
-  writeSecure(TOKEN_CACHE_PATH, cache);
-}
-
-/**
- * Clears the token cache.
- */
-export function clearTokenCache(): void {
-  clearCredentialFiles(TOKEN_CACHE_PATH);
-}
 
 /**
  * Returns true if localStorage has a SubstrateSearch MSAL token entry.

@@ -5,6 +5,17 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { httpRequest, clearRateLimitState } from './http.js';
 
+function slowResponse(status: number, init: RequestInit | undefined, headers?: HeadersInit) {
+  const signal = init?.signal;
+  return new Response(new ReadableStream({
+    start(stream) {
+      signal?.addEventListener('abort', () => stream.error(signal.reason), { once: true });
+      // Finish even without an abort so a regression fails rather than hanging.
+      setTimeout(() => { if (!signal?.aborted) stream.close(); }, 101);
+    },
+  }), { status, headers });
+}
+
 describe('httpRequest', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -15,6 +26,7 @@ describe('httpRequest', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   it('returns successful response on HTTP 200', async () => {
@@ -133,6 +145,57 @@ describe('httpRequest', () => {
     if (!result.ok) {
       expect(result.error.code).toBe('TIMEOUT');
     }
+  });
+
+  it.each([200, 503])('times out while reading the body after receiving HTTP %i headers', async status => {
+    vi.useFakeTimers();
+    const timeoutMs = 100;
+    vi.mocked(fetch).mockImplementation(async (_url, init) => slowResponse(status, init));
+
+    const result = httpRequest('https://api.example.com/slow-body', { timeoutMs, maxRetries: 1 });
+    await vi.advanceTimersByTimeAsync(timeoutMs + 1);
+
+    expect(await result).toMatchObject({ ok: false, error: { code: 'TIMEOUT', retryable: true } });
+  });
+
+  it.each([[400, 'INVALID_INPUT'], [404, 'NOT_FOUND'], [422, 'INVALID_INPUT']])(
+    'keeps definitive HTTP %i rejections when the error body stalls',
+    async (status, code) => {
+      vi.useFakeTimers();
+      vi.mocked(fetch).mockImplementation(async (_url, init) => slowResponse(status, init));
+      const request = httpRequest('https://api.example.com/data', { timeoutMs: 100, method: 'POST' });
+      await vi.runAllTimersAsync();
+      expect(await request).toMatchObject({ ok: false, error: { code, retryable: false } });
+      expect(fetch).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([false, true])('only replays an acknowledged POST explicitly marked read-only: %s', async readOnly => {
+    vi.useFakeTimers();
+    vi.mocked(fetch)
+      .mockImplementationOnce(async (_url, init) => slowResponse(200, init))
+      .mockResolvedValueOnce(Response.json({ recovered: true }));
+    const request = httpRequest('https://api.example.com/data', { method: 'POST', readOnly, timeoutMs: 100 });
+    await vi.runAllTimersAsync();
+    if (readOnly) {
+      expect(await request).toMatchObject({ ok: true, value: { data: { recovered: true } } });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } else {
+      expect(await request).toMatchObject({
+        ok: false, error: { code: 'TIMEOUT', retryable: false, message: expect.stringContaining('acknowledged') },
+      });
+      expect(fetch).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('honors a 429 Retry-After header even when the body stalls', async () => {
+    vi.useFakeTimers();
+    vi.mocked(fetch).mockImplementation(async (_url, init) => slowResponse(429, init, { 'Retry-After': '5' }));
+    const request = httpRequest('https://api.example.com/data', { timeoutMs: 100 });
+    await vi.advanceTimersByTimeAsync(101);
+    expect(await request).toMatchObject({ ok: false, error: { code: 'RATE_LIMITED', retryAfterMs: 5000 } });
+    expect(await httpRequest('https://api.example.com/data')).toMatchObject({ ok: false, error: { code: 'RATE_LIMITED' } });
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it('returns NETWORK_ERROR on ECONNRESET', async () => {

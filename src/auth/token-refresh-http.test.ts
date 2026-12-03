@@ -9,15 +9,16 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // We need to mock the session-store module
 // before importing the module under test.
+const { readSessionState } = vi.hoisted(() => ({ readSessionState: vi.fn<() => SessionState | null>() }));
 vi.mock('./session-store.js', () => ({
-  readSessionState: vi.fn(),
+  readSessionSnapshot: () => ({ state: readSessionState(), revision: 'test' }),
+  assertSessionCurrent: vi.fn(),
   writeSessionState: vi.fn(),
-  clearTokenCache: vi.fn(),
   getTeamsOrigin: vi.fn(),
 }));
 
 import { refreshTokensViaHttp } from './token-refresh-http.js';
-import { readSessionState, writeSessionState, clearTokenCache, getTeamsOrigin } from './session-store.js';
+import { writeSessionState, getTeamsOrigin } from './session-store.js';
 import type { SessionState } from './session-store.js';
 
 // ============================================================================
@@ -190,6 +191,33 @@ describe('refreshTokensViaHttp', () => {
     }
   });
 
+  it('uses the newest eligible owned refresh credential without trying expired cache entries', async () => {
+    const state = makeMockSessionState();
+    const origin = state.origins[0];
+    const base = makeRefreshTokenEntry();
+    origin.localStorage = origin.localStorage.filter(item => item.name !== base.name);
+    const entry = (secret: string, expiresOn: number, lastUpdatedAt: number) => ({
+      name: `${base.name}-${secret}`,
+      value: JSON.stringify({ ...JSON.parse(base.value), secret, expiresOn: String(expiresOn), lastUpdatedAt: String(lastUpdatedAt) }),
+    });
+    const now = Math.floor(Date.now() / 1000);
+    origin.localStorage.unshift(
+      entry('expired-fixture', now - 1, 3),
+      entry('latest-fixture', now + 3600, 2),
+      entry('older-fixture', now + 3600, 1),
+    );
+    vi.mocked(readSessionState).mockReturnValue(state);
+    vi.mocked(getTeamsOrigin).mockReturnValue(origin);
+    vi.mocked(fetch).mockImplementation(async (_url, init) => {
+      const params = new URLSearchParams(String(init?.body));
+      return params.get('refresh_token') === 'latest-fixture'
+        ? Response.json(makeTokenResponse('Files.Read'))
+        : Response.json({ error: 'invalid_grant' }, { status: 400 });
+    });
+    expect(await refreshTokensViaHttp('graph')).toMatchObject({ ok: true });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it('refreshes all tokens successfully', async () => {
     const state = makeMockSessionState();
     vi.mocked(readSessionState).mockReturnValue(state);
@@ -223,9 +251,6 @@ describe('refreshTokensViaHttp', () => {
 
     // Verify session state was written back
     expect(writeSessionState).toHaveBeenCalledOnce();
-
-    // Verify token cache was cleared
-    expect(clearTokenCache).toHaveBeenCalledOnce();
 
     // Verify fetch was called 4 times (3 token refreshes + 1 skype exchange)
     expect(vi.mocked(fetch)).toHaveBeenCalledTimes(4);
@@ -326,7 +351,6 @@ describe('refreshTokensViaHttp', () => {
     expect(entries.find(entry => entry.credentialType === 'RefreshToken').secret).toBe('new-refresh-token');
     expect(saved.cookies.filter(cookie => cookie.name === 'skypetoken_asm')
       .every(cookie => cookie.value === 'new-skype-token')).toBe(true);
-    expect(clearTokenCache).toHaveBeenCalledOnce();
   });
 
   it('continues with remaining scopes if one fails with network error', async () => {
@@ -516,7 +540,6 @@ describe('refreshTokensViaHttp', () => {
     const saved = vi.mocked(writeSessionState).mock.calls[0][0];
     expect(saved.origins[0].localStorage.some(item => JSON.parse(item.value).secret === accessToken)).toBe(true);
     expect(saved.cookies[0].value).toBe('old-skype-token');
-    expect(clearTokenCache).not.toHaveBeenCalled();
   });
 
   it('refreshes only Graph on demand, updating the Graph entry in place', async () => {

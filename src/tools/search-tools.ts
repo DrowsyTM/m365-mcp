@@ -9,6 +9,7 @@ import { handleApiResult } from './index.js';
 import { searchMessages, searchEmails, searchChannels } from '../api/substrate-api.js';
 import { getEmail } from '../api/graph-mail-api.js';
 import { getThreadMessages, getConsumptionHorizon, markAsRead } from '../api/chatsvc-api.js';
+import { assertSessionCurrent, SessionChangedError } from '../auth/session-store.js';
 import { parseTeamsMessageUrl } from '../utils/parsers.js';
 import { ErrorCode, createError } from '../types/errors.js';
 import {
@@ -325,6 +326,14 @@ async function handleGetThread(
     if (latestMessage) {
       const markResult = await markAsRead(conversationId, latestMessage.id);
       markedAsRead = markResult.ok;
+    }
+  }
+  if (input.markRead) {
+    try {
+      assertSessionCurrent();
+    } catch (error) {
+      if (!(error instanceof SessionChangedError) || !markedAsRead) throw error;
+      return { success: true, data: { markedAsRead: true, warning: 'The Teams session changed. Thread contents were withheld.' } };
     }
   }
 

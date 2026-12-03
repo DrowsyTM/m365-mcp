@@ -94,6 +94,13 @@ const readOnlyToolPolicy: Record<string, true | string | undefined> = {
   teams_get_assignment: true,
 };
 
+/** Whether a successful call only returns data and can be discarded after a session change. */
+export function isReadOnlyToolCall(name: string, args: Record<string, unknown>): boolean {
+  if (!Object.hasOwn(readOnlyToolPolicy, name)) return false;
+  const flag = readOnlyToolPolicy[name];
+  return flag === true || (typeof flag === 'string' && args[flag] !== true);
+}
+
 function isReadOnlyMode(): boolean {
   return process.env.TEAMS_MCP_READ_ONLY === 'true';
 }

@@ -23,7 +23,6 @@ The Teams MCP server extracts authentication tokens and configuration from the b
 
 **Session data is stored in:**
 - `~/.teams-mcp-server/session-state.json` (encrypted)
-- `~/.teams-mcp-server/token-cache.json` (encrypted)
 
 **Key principle:** All tenant-specific configuration (region, partition, base URLs) is extracted from the session, not hardcoded. This enables support for different Teams environments (commercial, GCC, GCC-High, DoD).
 
@@ -431,7 +430,7 @@ If API calls fail with 404 or redirect errors:
 
 **Files:**
 - `session-state.json` - Encrypted session (cookies + localStorage)
-- `token-cache.json` - Encrypted token cache
+- `token-cache.json` - Legacy encrypted cache; current builds do not use it
 - `browser-profile/` - Persistent Chrome/Edge profile directory
 
 ### Encryption
@@ -442,7 +441,7 @@ Session files are encrypted at rest using AES-256-GCM with a key derived from:
 
 This means session files are machine-specific and cannot be copied between computers.
 
-A credential write that fails before replacement leaves the previous file intact. If a hard kill leaves a credential lock behind, stop all connector processes before removing the sibling `.lock` directory named in the error. Stop other processes before a full local reset as well: an already-running refresh can save its result after the reset.
+A credential write that fails before replacement leaves the previous file intact. A refresh started before a reset cannot replace the new session. If a hard kill leaves a credential lock behind, stop all connector processes before removing the sibling `.lock` directory named in the error. Do not share this profile with an older build that does not enforce account or reset boundaries.
 
 ---
 

@@ -4,12 +4,15 @@ vi.mock('../auth/session-store.js', () => ({
   hasSessionState: vi.fn(() => true),
   isSessionLikelyExpired: vi.fn(() => false),
   clearAllLocalData: vi.fn(),
+  readSessionState: () => null,
+  withSessionTransaction: (operation: () => unknown) => operation(),
+  SessionChangedError: class extends Error {},
 }));
 
 vi.mock('../auth/token-extractor.js', () => ({
   getSubstrateTokenStatus: vi.fn(),
   getMessageAuthStatus: vi.fn(),
-  extractMessageAuth: vi.fn(),
+  extractSkypeAuth: vi.fn(),
   extractCsaToken: vi.fn(),
 
   extractSkypeSpacesToken: vi.fn(),
@@ -18,14 +21,14 @@ vi.mock('../auth/token-extractor.js', () => ({
 vi.mock('../auth/token-refresh-http.js', () => ({ refreshTokensViaHttp: vi.fn() }));
 vi.mock('../browser/context.js', () => ({ createBrowserContext: vi.fn(), closeBrowser: vi.fn() }));
 vi.mock('../browser/auth.js', async importOriginal => ({ ...await importOriginal<typeof import('../browser/auth.js')>(), ensureAuthenticated: vi.fn() }));
-vi.mock('../utils/auth-guards.js', () => ({ resetAssignmentsAvailability: vi.fn(), clearRegionCache: vi.fn() }));
+vi.mock('../utils/auth-guards.js', () => ({ resetAssignmentsAvailability: vi.fn() }));
 
 import { ensureAuthenticated, StaleTeamsSession, TeamsLoginTimeout } from '../browser/auth.js';
 import { loginTool } from './auth-tools.js';
 import { clearAllLocalData } from '../auth/session-store.js';
 import {
   getSubstrateTokenStatus,
-  extractMessageAuth,
+  extractSkypeAuth,
   extractCsaToken,
   getMessageAuthStatus,
   extractSkypeSpacesToken,
@@ -38,7 +41,7 @@ function sessionMissingCsaToken(): void {
   vi.mocked(getSubstrateTokenStatus).mockReturnValue({ hasToken: true, minutesRemaining: 60 });
   vi.mocked(getMessageAuthStatus).mockReturnValue({ hasToken: true });
   vi.mocked(extractSkypeSpacesToken).mockReturnValue('spaces');
-  vi.mocked(extractMessageAuth).mockReturnValue({ skypeToken: 's', authToken: 'a', userMri: '8:orgid:u' });
+  vi.mocked(extractSkypeAuth).mockReturnValue({ skypeToken: 's', userMri: '8:orgid:u' });
   vi.mocked(extractCsaToken).mockReturnValue(null);
 }
 
@@ -141,6 +144,7 @@ describe('teams_login core credential top-up', () => {
     sessionMissingCsaToken();
     vi.mocked(getSubstrateTokenStatus).mockReturnValue({ hasToken: false });
     vi.mocked(getMessageAuthStatus).mockReturnValue({ hasToken: false });
+    vi.mocked(extractSkypeAuth).mockReturnValue(null);
     vi.mocked(createBrowserContext).mockResolvedValue({ page: {}, context: {} } as never);
 
     const result = await loginTool.handler({ forceNew: true });

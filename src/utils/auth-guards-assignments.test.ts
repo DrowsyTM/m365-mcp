@@ -8,8 +8,6 @@ import { ErrorCode, createError } from '../types/errors.js';
 import { ok, err } from '../types/result.js';
 
 vi.mock('../auth/token-extractor.js', () => ({
-  getValidSubstrateToken: vi.fn(),
-  getValidAssignmentsToken: vi.fn(),
   extractAssignmentsToken: vi.fn(),
   extractGraphToken: vi.fn(),
   extractMessageAuth: vi.fn(),
@@ -18,11 +16,11 @@ vi.mock('../auth/token-extractor.js', () => ({
   extractSkypeSpacesToken: vi.fn(),
   extractRegionConfig: vi.fn(),
   getUserProfile: vi.fn(),
-  clearTokenCache: vi.fn(),
 }));
 vi.mock('../auth/token-refresh.js', () => ({ refreshAssignmentsToken: vi.fn(), refreshGraphToken: vi.fn() }));
+vi.mock('../auth/session-store.js', () => ({ readSessionSnapshot: () => ({ state: null, revision: 'fixture', generation: 'fixture', identity: 'account' }) }));
 
-import { getValidAssignmentsToken, extractAssignmentsToken } from '../auth/token-extractor.js';
+import { extractAssignmentsToken } from '../auth/token-extractor.js';
 import { refreshAssignmentsToken } from '../auth/token-refresh.js';
 import { requireAssignmentsTokenAsync, resetAssignmentsAvailability } from './auth-guards.js';
 
@@ -33,7 +31,6 @@ describe('requireAssignmentsTokenAsync', () => {
     vi.resetAllMocks();
     resetAssignmentsAvailability();
     vi.mocked(extractAssignmentsToken).mockReturnValue(null);
-    vi.mocked(getValidAssignmentsToken).mockReturnValue(null);
   });
 
   it('returns a non-retryable, non-auth error when the account has no Assignments', async () => {
@@ -71,7 +68,10 @@ describe('requireAssignmentsTokenAsync', () => {
   });
 
   it('returns the token minted by the refresh', async () => {
-    vi.mocked(refreshAssignmentsToken).mockResolvedValue(ok('assignments-jwt'));
+    vi.mocked(refreshAssignmentsToken).mockImplementation(async () => {
+      vi.mocked(extractAssignmentsToken).mockReturnValue({ token: 'assignments-jwt', expiry: new Date(Date.now() + 3600000) });
+      return ok(undefined);
+    });
     expect(await requireAssignmentsTokenAsync()).toEqual(ok('assignments-jwt'));
   });
 
@@ -80,7 +80,6 @@ describe('requireAssignmentsTokenAsync', () => {
       token: 'assignments-jwt',
       expiry: new Date(Date.now() + 60 * 60 * 1000),
     });
-    vi.mocked(getValidAssignmentsToken).mockReturnValue('assignments-jwt');
 
     const result = await requireAssignmentsTokenAsync();
 

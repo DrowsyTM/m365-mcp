@@ -8,19 +8,20 @@
 import { ErrorCode, createError, type McpError } from '../types/errors.js';
 import { type Result, err, ok } from '../types/result.js';
 import {
-  getValidSubstrateToken,
   extractMessageAuth,
+  extractSkypeAuth,
   extractCsaToken,
   extractSubstrateToken,
   extractAssignmentsToken,
   extractGraphToken,
   extractSkypeSpacesToken,
   extractRegionConfig,
-  getUserProfile,
   type MessageAuthInfo,
+  type SkypeAuthInfo,
   type RegionConfig,
 } from '../auth/token-extractor.js';
-import { clearTokenCache } from '../auth/session-store.js';
+import { readSessionState, readSessionSnapshot, SessionChangedError, type SessionSnapshot, type SessionState } from '../auth/session-store.js';
+import { resolveTeamsPrincipal } from '../auth/session-principal.js';
 import { DEFAULT_TEAMS_BASE_URL } from './api-config.js';
 import { TOKEN_REFRESH_THRESHOLD_MS, ASSIGNMENTS_UNAVAILABLE_TTL_MS } from '../constants.js';
 import { refreshTokensViaBrowser, refreshAssignmentsToken, refreshGraphToken } from '../auth/token-refresh.js';
@@ -29,9 +30,9 @@ import { refreshTokensViaBrowser, refreshAssignmentsToken, refreshGraphToken } f
 // Guard Types
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Authentication info for messaging and CSA APIs. */
+/** Authentication info for the CSA API. */
 export interface CsaAuthInfo {
-  auth: MessageAuthInfo;
+  auth: SkypeAuthInfo;
   csaToken: string;
 }
 
@@ -45,12 +46,13 @@ export interface CsaAuthInfo {
  * has not yet expired.
  */
 export async function requireSubstrateTokenAsync(): Promise<Result<string, McpError>> {
-  const substrate = extractSubstrateToken();
-  if (!substrate || substrate.expiry.getTime() - Date.now() < TOKEN_REFRESH_THRESHOLD_MS) {
-    await refreshTokensViaBrowser();
-  }
-
-  const token = getValidSubstrateToken();
+  const initial = readSessionSnapshot();
+  const substrate = extractSubstrateToken(initial.state);
+  if (substrate && substrate.expiry.getTime() - Date.now() >= TOKEN_REFRESH_THRESHOLD_MS) return ok(substrate.token);
+  if (initial.identity) await refreshTokensViaBrowser(initial);
+  const latest = readSessionSnapshot();
+  if (latest.identity !== initial.identity || latest.generation !== initial.generation) throw new SessionChangedError();
+  const token = extractSubstrateToken(latest.state)?.token;
   if (!token) {
     return err(createError(
       ErrorCode.AUTH_EXPIRED,
@@ -66,32 +68,37 @@ export async function requireSubstrateTokenAsync(): Promise<Result<string, McpEr
  * remembers definitive access refusals so non-entitled accounts pay no repeat cost.
  */
 function onDemandTokenGuard(
-  extract: () => { token: string; expiry: Date } | null,
-  refresh: () => Promise<Result<string>>,
+  extract: (state: SessionState | null) => { token: string; expiry: Date } | null,
+  refresh: (origin: SessionSnapshot) => Promise<Result<void>>,
 ) {
-  let unavailable: { until: number; error: McpError } | undefined;
-  let pending: Promise<Result<string>> | undefined;
+  let unavailable: { generation: string; until: number; error: McpError } | undefined;
+  let pending: { generation: string; promise: Promise<Result<void>> } | undefined;
   return {
     reset(): void { unavailable = undefined; },
     async require(): Promise<Result<string, McpError>> {
-      const current = extract();
+      const initial = readSessionSnapshot();
+      const current = extract(initial.state);
       if (current && current.expiry.getTime() - Date.now() >= TOKEN_REFRESH_THRESHOLD_MS) {
         return ok(current.token);
       }
-      if (unavailable && Date.now() < unavailable.until) {
+      if (unavailable?.generation === initial.generation && Date.now() < unavailable.until) {
         return current ? ok(current.token) : err(unavailable.error);
       }
-      if (!pending) {
-        pending = refresh().then(result => {
+      if (!pending || pending.generation !== initial.generation) {
+        const promise = refresh(initial).then(result => {
           if (!result.ok && result.error.code === ErrorCode.ACCESS_DENIED) {
-            unavailable = { until: Date.now() + ASSIGNMENTS_UNAVAILABLE_TTL_MS, error: result.error };
+            unavailable = { generation: initial.generation, until: Date.now() + ASSIGNMENTS_UNAVAILABLE_TTL_MS, error: result.error };
           }
           return result;
-        }).finally(() => { pending = undefined; });
+        }).finally(() => { if (pending?.promise === promise) pending = undefined; });
+        pending = { generation: initial.generation, promise };
       }
-      const result = await pending;
-      if (!result.ok && current && current.expiry.getTime() > Date.now()) return ok(current.token);
-      return result;
+      const result = await pending.promise;
+      const latest = readSessionSnapshot();
+      if (latest.identity !== initial.identity || latest.generation !== initial.generation) throw new SessionChangedError();
+      const token = extract(latest.state);
+      if (token) return ok(token.token);
+      return result.ok ? err(createError(ErrorCode.API_ERROR, 'No current token for this resource.')) : result;
     },
   };
 }
@@ -127,13 +134,19 @@ export function requireMessageAuth(): Result<MessageAuthInfo, McpError> {
   return ok(auth);
 }
 
+export function requireSkypeAuth(state: SessionState | null = readSessionState()): Result<SkypeAuthInfo> {
+  const auth = extractSkypeAuth(state);
+  return auth ? ok(auth) : err(createError(ErrorCode.AUTH_REQUIRED, 'The Teams Skype cookie is missing or invalid.'));
+}
+
 /**
- * Requires valid CSA authentication (message auth + CSA token).
+ * Requires valid CSA authentication (Skype cookie + CSA token).
  * Use for favourites and team list APIs.
  */
 export function requireCsaAuth(): Result<CsaAuthInfo, McpError> {
-  const auth = extractMessageAuth();
-  const csaToken = extractCsaToken();
+  const state = readSessionState();
+  const auth = extractSkypeAuth(state);
+  const csaToken = extractCsaToken(state);
 
   if (!auth?.skypeToken || !csaToken) {
     return err(createError(ErrorCode.AUTH_REQUIRED, auth ? 'The CSA token required for favourites is missing or expired.' : 'Teams messaging credentials required for favourites are missing or invalid.'));
@@ -152,9 +165,9 @@ export interface SkypeSpacesAuthInfo {
  * Requires valid Skype Spaces authentication (Skype token + Spaces token).
  * Use for mt/part APIs (calendar, tags, etc.).
  */
-export function requireSkypeSpacesAuth(): Result<SkypeSpacesAuthInfo, McpError> {
-  const auth = extractMessageAuth();
-  const spacesToken = extractSkypeSpacesToken();
+export function requireSkypeSpacesAuth(state: SessionState | null = readSessionState()): Result<SkypeSpacesAuthInfo, McpError> {
+  const auth = extractSkypeAuth(state);
+  const spacesToken = extractSkypeSpacesToken(state);
 
   if (!auth?.skypeToken || !spacesToken) {
     return err(createError(
@@ -182,11 +195,12 @@ export interface SkypeSpacesAuthWithConfig {
  * getRegionConfig() separately and null-checking both.
  */
 export function requireSkypeSpacesAuthWithConfig(): Result<SkypeSpacesAuthWithConfig, McpError> {
-  const authResult = requireSkypeSpacesAuth();
+  const state = readSessionState();
+  const authResult = requireSkypeSpacesAuth(state);
   if (!authResult.ok) {
     return authResult;
   }
-  const regionConfig = getRegionConfig();
+  const regionConfig = extractRegionConfig(state);
   if (!regionConfig) {
     return err(createError(
       ErrorCode.AUTH_REQUIRED,
@@ -198,52 +212,18 @@ export function requireSkypeSpacesAuthWithConfig(): Result<SkypeSpacesAuthWithCo
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Substrate Error Handling
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Handles a failed Substrate/files API response by clearing the token cache
- * when the error indicates an expired token.
- * 
- * Eliminates the repeated pattern:
- * ```
- * if (!response.ok) {
- *   if (response.error.code === ErrorCode.AUTH_EXPIRED) {
- *     clearTokenCache();
- *   }
- *   return response;
- * }
- * ```
- * 
- * @param response - A failed Result (response.ok === false)
- * @returns The same failed Result, unchanged
- */
-export function handleSubstrateError<T>(response: Result<T, McpError>): Result<T, McpError> {
-  if (!response.ok && response.error.code === ErrorCode.AUTH_EXPIRED) {
-    clearTokenCache();
-  }
-  return response;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
 // Region Configuration
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** Default region when session config is unavailable. */
 const DEFAULT_REGION = 'amer';
 
-/** Cached region config (undefined = not yet extracted, null = extraction failed). */
-let cachedRegionConfig: RegionConfig | null | undefined = undefined;
-
 /**
  * Gets the full region config (from DISCOVER-REGION-GTM) including partition
- * and URLs, with caching. Returns null if no valid session.
+ * and URLs. Returns null if no valid session.
  */
 export function getRegionConfig(): RegionConfig | null {
-  if (cachedRegionConfig === undefined) {
-    cachedRegionConfig = extractRegionConfig();
-  }
-  return cachedRegionConfig;
+  return extractRegionConfig();
 }
 
 /** Gets the user's region (e.g. "amer"), falling back to 'amer'. */
@@ -268,8 +248,8 @@ export function getTeamsBaseUrl(): string {
  * fall back to the chatsvc region when it is absent.
  */
 export function getCsaRegion(): string {
-  const match = getRegionConfig()?.csaServiceUrl.match(/\/api\/csa\/([a-z]+)$/);
-  return match?.[1] ?? getRegion();
+  const config = getRegionConfig();
+  return config?.csaServiceUrl.match(/\/api\/csa\/([a-z]+)$/)?.[1] ?? config?.region ?? DEFAULT_REGION;
 }
 
 /** API config with region and base URL for constructing API endpoints. */
@@ -299,12 +279,11 @@ export interface MessageAuthWithConfig {
  * ```
  */
 export function requireMessageAuthWithConfig(): Result<MessageAuthWithConfig, McpError> {
-  const authResult = requireMessageAuth();
-  if (!authResult.ok) {
-    return authResult;
-  }
-  const { region, baseUrl } = getApiConfig();
-  return ok({ auth: authResult.value, region, baseUrl });
+  const state = readSessionState();
+  const auth = extractMessageAuth(state);
+  if (!auth) return err(createError(ErrorCode.AUTH_REQUIRED, 'Teams messaging credentials are missing or invalid.'));
+  const config = extractRegionConfig(state);
+  return ok({ auth, region: config?.region ?? DEFAULT_REGION, baseUrl: config?.teamsBaseUrl ?? DEFAULT_TEAMS_BASE_URL });
 }
 
 /**
@@ -314,28 +293,14 @@ export function requireMessageAuthWithConfig(): Result<MessageAuthWithConfig, Mc
  * the getRegion() + getTeamsBaseUrl() pattern.
  */
 export function getApiConfig(): ApiConfig {
+  const config = getRegionConfig();
+  const region = config?.region ?? DEFAULT_REGION;
   return {
-    region: getRegion(),
-    csaRegion: getCsaRegion(),
-    baseUrl: getTeamsBaseUrl(),
+    region,
+    csaRegion: config?.csaServiceUrl.match(/\/api\/csa\/([a-z]+)$/)?.[1] ?? region,
+    baseUrl: config?.teamsBaseUrl ?? DEFAULT_TEAMS_BASE_URL,
   };
 }
-
-/**
- * Clears the cached region config and tenant ID.
- * Call this after login/logout to pick up new session.
- */
-export function clearRegionCache(): void {
-  cachedRegionConfig = undefined;
-  cachedTenantId = undefined;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Tenant ID
-// ─────────────────────────────────────────────────────────────────────────────
-
-/** Cached tenant ID (undefined = not yet extracted, null = extraction failed). */
-let cachedTenantId: string | null | undefined = undefined;
 
 /**
  * Gets the tenant ID from the user's session (JWT tokens).
@@ -344,11 +309,6 @@ let cachedTenantId: string | null | undefined = undefined;
  * Returns null if no valid session is available.
  */
 export function getTenantId(): string | null {
-  if (cachedTenantId !== undefined) {
-    return cachedTenantId;
-  }
-  const profile = getUserProfile();
-  const tid = profile?.tenantId ?? null;
-  cachedTenantId = tid;
-  return tid;
+  const state = readSessionState();
+  return state ? resolveTeamsPrincipal(state)?.tenant ?? null : null;
 }

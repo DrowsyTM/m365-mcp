@@ -10,7 +10,7 @@ A fork of [msteams-mcp](https://github.com/m0nkmaster/msteams-mcp). Search Teams
 
 - **Do real work** - search, unread chats, threads, replies, people, channels, meetings, transcripts, files, reactions, and assignments on education tenants.
 - **Sign in once** - tokens refresh automatically and the browser stays out of routine operations.
-- **Local credentials** - the saved session and token cache are encrypted on disk.
+- **Local credentials** - the saved session is encrypted on disk.
 - **CLI parity** - the included `msteams` CLI can call the same tools as MCP clients.
 
 
@@ -347,9 +347,11 @@ Session data is stored in a user config directory:
 - **macOS/Linux**: `~/.teams-mcp-server/`
 - **Windows**: `%APPDATA%\teams-mcp-server\`
 
-The app encrypts `session-state.json` and `token-cache.json`. Treat the browser profile (`browser-profile/` or `browser-profile-firefox/`) as sensitive too: it stores sign-in cookies and is not encrypted by the app.
+The app encrypts `session-state.json`. A `token-cache.json` left by an older build is no longer read. Treat it and the browser profile (`browser-profile/` or `browser-profile-firefox/`) as sensitive: the browser profile contains sign-in cookies and is not encrypted by the app.
 
 If your session expires, call `teams_login`.
+
+The connector uses one account at a time. If it cannot identify a single account from your saved session, sign in with a dedicated profile using `teams_login` with `forceNew: true` (full mode only). This deletes the saved login and browser profile. Automatic recovery does not replay a request if it cannot verify that the signed-in account stayed the same.
 
 ## Development
 

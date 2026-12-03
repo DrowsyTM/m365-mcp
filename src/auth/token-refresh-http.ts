@@ -23,12 +23,14 @@
 
 import { ASSIGNMENTS_APP_ID, GRAPH_AUDIENCES } from '../constants.js';
 import {
-  readSessionState,
+  readSessionSnapshot,
+  assertSessionCurrent,
   writeSessionState,
-  clearTokenCache,
   getTeamsOrigin,
   type SessionState,
 } from './session-store.js';
+import { belongsToPrincipal, msalCredentialKey, resolveTeamsPrincipal, type TeamsPrincipal } from './session-principal.js';
+import { TEAMS_ORIGINS } from '../utils/teams-url.js';
 import { decodeJwtPayload } from './token-extractor.js';
 import { ErrorCode, createError } from '../types/errors.js';
 import { type Result, ok, err } from '../types/result.js';
@@ -174,45 +176,38 @@ const REFRESH_TIMEOUT_MS = 10000;
 
 /**
  * Extracts MSAL cache info (refresh token, client ID, tenant ID) from session state.
- * On failure returns a diagnostic string describing what was missing.
+ * Refresh only a credential attributable to the resolved account.
  */
-function extractMsalCacheInfo(state: SessionState): { cacheInfo: MsalCacheInfo; refreshTokenEntry: MsalRefreshToken } | { missing: string } {
-  const localStorage = getTeamsOrigin(state)?.localStorage ?? [];
-  let refreshToken: MsalRefreshToken | null = null;
-  let refreshTokenKey: string | null = null;
-  let tenantId: string | null = null;
-
-  for (const item of localStorage) {
-    try {
-      const entry = JSON.parse(item.value);
-      if (entry.credentialType === 'RefreshToken' && entry.secret && entry.clientId) {
-        refreshToken = entry as MsalRefreshToken;
-        refreshTokenKey = item.name;
-      }
-      // Tenant ID comes from any access token's realm field
-      if (entry.credentialType === 'AccessToken' && entry.realm && !tenantId) {
-        tenantId = entry.realm;
-      }
-    } catch {
-      continue;
+function extractMsalCacheInfo(state: SessionState, principal: TeamsPrincipal) {
+  const preferred = getTeamsOrigin(state);
+  const origins = [preferred, ...state.origins.filter(o => o !== preferred && TEAMS_ORIGINS.includes(o.origin))];
+  const nowSeconds = Date.now() / 1000;
+  for (const origin of origins) {
+    if (!origin) continue;
+    let best: { cacheInfo: MsalCacheInfo; refreshTokenEntry: MsalRefreshToken; localStorage: LocalStorage } | undefined;
+    let newest = 0;
+    for (const item of origin.localStorage) {
+      let entry: MsalRefreshToken;
+      try { entry = JSON.parse(item.value); } catch { continue; }
+      if (entry?.credentialType !== 'RefreshToken' || !entry.secret) continue;
+      if (entry.expiresOn && Number(entry.expiresOn) <= nowSeconds) continue;
+      const updatedAt = Number(entry.lastUpdatedAt) || 0;
+      if (updatedAt < newest) continue;
+      const key = msalCredentialKey(item.name);
+      const homeAccountId = entry.homeAccountId || key?.homeAccountId;
+      const clientId = entry.clientId || key?.clientId;
+      const environment = entry.environment || key?.environment;
+      if (!clientId || !environment || typeof homeAccountId !== 'string' || homeAccountId.toLowerCase() !== principal.home) continue;
+      const cacheInfo: MsalCacheInfo = {
+        refreshToken: entry.secret, clientId, tenantId: principal.tenant,
+        homeAccountId, environment, refreshTokenKey: item.name,
+      };
+      best = { cacheInfo, refreshTokenEntry: entry, localStorage: origin.localStorage };
+      newest = updatedAt;
     }
+    if (best) return best;
   }
-
-  if (!refreshToken || !refreshTokenKey || !tenantId) {
-    return { missing: `localStorage items: ${localStorage.length}, refreshToken: ${!!refreshToken}, tenantId: ${!!tenantId}` };
-  }
-
-  return {
-    cacheInfo: {
-      refreshToken: refreshToken.secret,
-      clientId: refreshToken.clientId,
-      tenantId,
-      homeAccountId: refreshToken.homeAccountId,
-      environment: refreshToken.environment,
-      refreshTokenKey,
-    },
-    refreshTokenEntry: refreshToken,
-  };
+  return null;
 }
 
 // ============================================================================
@@ -393,12 +388,14 @@ type LocalStorage = Array<{ name: string; value: string }>;
 function findAccessToken(
   localStorage: LocalStorage,
   resource: string,
+  cache: MsalCacheInfo,
 ): { key: string; entry: MsalAccessToken } | null {
   const audiences = ON_DEMAND_AUDIENCES[resource];
   for (const item of localStorage) {
     try {
       const entry = JSON.parse(item.value);
-      if (entry.credentialType !== 'AccessToken') continue;
+      if (entry.credentialType !== 'AccessToken' || entry.clientId !== cache.clientId ||
+          entry.homeAccountId?.toLowerCase() !== cache.homeAccountId.toLowerCase()) continue;
       if (audiences) {
         if (!audiences.includes(String(decodeJwtPayload(entry.secret)?.aud))) continue;
       } else if (!entry.target?.includes(resource)) continue;
@@ -440,7 +437,7 @@ function updateAccessTokenInCache(
   const target = resource === ASSIGNMENTS_RESOURCE
     ? tokenResponse.scope.split(/\s+/).filter(Boolean).map(scope => scope.includes('/') ? scope : `${ASSIGNMENTS_APP_ID}/${scope}`).join(' ')
     : tokenResponse.scope;
-  const existing = findAccessToken(localStorage, resource);
+  const existing = findAccessToken(localStorage, resource, cacheInfo);
   const now = Math.floor(Date.now() / 1000);
   const entry: MsalAccessToken = {
     ...(existing?.entry ?? {
@@ -507,7 +504,7 @@ function updateSkypeCookies(
  * expired, Conditional Access policy requires interactive auth).
  */
 export async function refreshTokensViaHttp(resource: 'core' | OnDemandResource = 'core'): Promise<Result<void>> {
-  const state = readSessionState();
+  const { state, revision } = readSessionSnapshot();
   if (!state) {
     log.warn('token-refresh-http', 'No session state file found');
     return err(createError(
@@ -517,19 +514,17 @@ export async function refreshTokensViaHttp(resource: 'core' | OnDemandResource =
     ));
   }
 
-  const extracted = extractMsalCacheInfo(state);
-  if ('missing' in extracted) {
-    log.warn('token-refresh-http', `MSAL cache extraction failed: ${extracted.missing}`);
+  const principal = resolveTeamsPrincipal(state);
+  const extracted = principal && extractMsalCacheInfo(state, principal);
+  if (!principal || !extracted) {
     return err(createError(
       ErrorCode.AUTH_REQUIRED,
-      `No MSAL refresh token found in session state (${extracted.missing}). Browser login is required.`,
+      'No MSAL refresh token found for the current Teams account (refreshToken: false). Browser login is required.',
       { suggestions: ['Call teams_login to authenticate via browser'] }
     ));
   }
 
-  const { cacheInfo, refreshTokenEntry } = extracted;
-  // Non-null: extraction found the refresh token in this origin's localStorage.
-  const localStorage = getTeamsOrigin(state)!.localStorage;
+  const { cacheInfo, refreshTokenEntry, localStorage } = extracted;
 
   let tokensRefreshed = 0;
   let skypeSpaces: TokenResponse | null = null;
@@ -540,6 +535,7 @@ export async function refreshTokensViaHttp(resource: 'core' | OnDemandResource =
 
   const scopes = REFRESH_SCOPES.filter(scope => resource === 'core' ? !scope.onDemand : scope.onDemand === resource);
   for (const scope of scopes) {
+    assertSessionCurrent(revision);
     const result = await refreshAccessToken(
       cacheInfo.tenantId,
       cacheInfo.clientId,
@@ -557,6 +553,13 @@ export async function refreshTokensViaHttp(resource: 'core' | OnDemandResource =
       continue;
     }
 
+    // Opaque access tokens inherit the identity of this account's OAuth grant;
+    // where Microsoft supplies readable identity claims, they must agree.
+    const claims = decodeJwtPayload(result.value.access_token);
+    if ((claims?.oid && !belongsToPrincipal({}, claims, principal)) ||
+        (claims?.tid && String(claims.tid).toLowerCase() !== principal.tenant)) {
+      return err(createError(ErrorCode.AUTH_INTERACTION_REQUIRED, 'Token refresh returned credentials for a different Teams account.'));
+    }
     updateAccessTokenInCache(localStorage, scope.resource, result.value, cacheInfo);
     tokensRefreshed++;
     if (result.value.refresh_token) currentRefreshToken = result.value.refresh_token;
@@ -582,6 +585,7 @@ export async function refreshTokensViaHttp(resource: 'core' | OnDemandResource =
   // Exchange Skype Spaces token for skypetoken_asm
   let skypeTokenRefreshed = false;
   if (skypeSpaces) {
+    assertSessionCurrent(revision);
     const skypeResult = await exchangeSkypeToken(skypeSpaces.access_token);
     if (skypeResult.ok) {
       updateSkypeCookies(state, skypeResult.value.skypeToken, skypeResult.value.expiresIn,
@@ -592,10 +596,10 @@ export async function refreshTokensViaHttp(resource: 'core' | OnDemandResource =
     }
   }
 
-  writeSessionState(state);
-
-  // Clear the in-memory token cache so it re-reads from the updated session
-  if (resource === 'core') clearTokenCache();
+  if (resolveTeamsPrincipal(state)?.key !== principal.key) {
+    return err(createError(ErrorCode.AUTH_INTERACTION_REQUIRED, 'Token refresh returned inconsistent Teams credentials.'));
+  }
+  writeSessionState(state, revision, 'update');
 
   log.info('token-refresh-http', `Refreshed ${tokensRefreshed} of ${scopes.length} tokens` +
     (skypeTokenRefreshed ? ', skype token refreshed' : '') +

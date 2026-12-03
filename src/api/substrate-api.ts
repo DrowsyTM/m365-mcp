@@ -8,7 +8,7 @@ import { httpRequest } from '../utils/http.js';
 import { SUBSTRATE_API, getBearerHeaders } from '../utils/api-config.js';
 import { createError, ErrorCode } from '../types/errors.js';
 import { type Result, err, ok } from '../types/result.js';
-import { requireSubstrateTokenAsync, getTenantId, getTeamsBaseUrl, handleSubstrateError } from '../utils/auth-guards.js';
+import { requireSubstrateTokenAsync, getTenantId, getTeamsBaseUrl } from '../utils/auth-guards.js';
 import {
   parseSearchResults,
   parseEmailSearchResults,
@@ -138,13 +138,14 @@ async function searchMessagePage(query: string, token: string, from: number, siz
     SUBSTRATE_API.search,
     {
       method: 'POST',
+      readOnly: true,
       headers: getBearerHeaders(token),
       body: JSON.stringify(body),
     }
   );
 
   if (!response.ok) {
-    return handleSubstrateError(response);
+    return response;
   }
 
   const data = response.value.data;
@@ -233,13 +234,14 @@ export async function searchEmails(
     SUBSTRATE_API.search,
     {
       method: 'POST',
+      readOnly: true,
       headers: getBearerHeaders(token),
       body: JSON.stringify(body),
     }
   );
 
   if (!response.ok) {
-    return handleSubstrateError(response);
+    return response;
   }
 
   const data = response.value.data;
@@ -312,13 +314,14 @@ export async function searchPeople(
     SUBSTRATE_API.peopleSearch,
     {
       method: 'POST',
+      readOnly: true,
       headers: getBearerHeaders(token),
       body: JSON.stringify(body),
     }
   );
 
   if (!response.ok) {
-    return handleSubstrateError(response);
+    return response;
   }
 
   const results = parsePeopleResults(response.value.data.Groups as unknown[] | undefined);
@@ -372,13 +375,14 @@ export async function getFrequentContacts(
     SUBSTRATE_API.frequentContacts,
     {
       method: 'POST',
+      readOnly: true,
       headers: getBearerHeaders(token),
       body: JSON.stringify(body),
     }
   );
 
   if (!response.ok) {
-    return handleSubstrateError(response);
+    return response;
   }
 
   const contacts = parsePeopleResults(response.value.data.Groups as unknown[] | undefined);
@@ -512,13 +516,14 @@ async function searchChannelsOrgWide(
     SUBSTRATE_API.channelSearch,
     {
       method: 'POST',
+      readOnly: true,
       headers: getBearerHeaders(token),
       body: JSON.stringify(body),
     }
   );
 
   if (!response.ok) {
-    return handleSubstrateError(response);
+    return response;
   }
 
   const data = response.value.data as Record<string, unknown> | undefined;

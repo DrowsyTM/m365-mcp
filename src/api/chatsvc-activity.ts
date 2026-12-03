@@ -7,7 +7,7 @@
 import { httpRequest } from '../utils/http.js';
 import { CHATSVC_API, getSkypeAuthHeaders } from '../utils/api-config.js';
 import { type Result, ok } from '../types/result.js';
-import { requireMessageAuthWithConfig, getTeamsBaseUrl, getTenantId } from '../utils/auth-guards.js';
+import { requireMessageAuthWithConfig, getTenantId } from '../utils/auth-guards.js';
 import { stripHtml, extractLinks, buildMessageLink, extractActivityTimestamp, type ExtractedLink } from '../utils/parsers.js';
 import { DEFAULT_ACTIVITY_LIMIT, VIRTUAL_CONVERSATION_PREFIX } from '../constants.js';
 import type { RawChatsvcMessage } from '../types/api-responses.js';
@@ -152,6 +152,7 @@ export async function getActivityFeed(
   }
 
   const activities: ActivityItem[] = [];
+  const tenantId = getTenantId() ?? undefined;
 
   for (const raw of rawMessages) {
     const msg = raw as RawChatsvcMessage;
@@ -197,8 +198,8 @@ export async function getActivityFeed(
       activityLink = buildMessageLink({
         conversationId,
         messageId: id,
-        tenantId: getTenantId() ?? undefined,
-        teamsBaseUrl: getTeamsBaseUrl(),
+        tenantId,
+        teamsBaseUrl: baseUrl,
       });
     }
 

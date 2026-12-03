@@ -22,10 +22,9 @@ import {
   ensureConfigDir,
   CONFIG_DIR,
   writeSessionState,
-  clearTokenCache,
-  readSessionState,
+  readSessionSnapshot,
 } from '../auth/session-store.js';
-import { clearRegionCache } from '../utils/auth-guards.js';
+import { resolveTeamsPrincipal } from '../auth/session-principal.js';
 import { extractSubstrateToken, extractSkypeSpacesToken } from '../auth/token-extractor.js';
 import { decryptStorageState } from '../auth/msal-cache-crypto.js';
 import * as log from '../utils/logger.js';
@@ -49,7 +48,10 @@ const BROWSER_PROFILE_DIR = path.join(CONFIG_DIR, 'browser-profile');
 /** Firefox needs its own profile directory: the on-disk format differs from Chromium's. */
 const FIREFOX_PROFILE_DIR = path.join(CONFIG_DIR, 'browser-profile-firefox');
 
-const recoveryProfiles = new WeakMap<BrowserContext, { name: string; discardOnClose: boolean }>();
+/** Captured before launch, not at the first successful storageState() poll. */
+const launches = new WeakMap<BrowserContext, {
+  revision: string; identity: string | null; profile?: string; discardOnClose: boolean;
+}>();
 
 export type BrowserChoice = 'chrome' | 'msedge' | 'firefox';
 
@@ -115,7 +117,11 @@ export async function createBrowserContext(
 
   const defaultDir = isFirefox ? FIREFOX_PROFILE_DIR : BROWSER_PROFILE_DIR;
   const prefix = `recovery-${browser}-`;
-  const savedProfile = readSessionState()?.browserProfile;
+  const { state, identity, revision } = readSessionSnapshot();
+  const savedProfile = state?.browserProfile;
+  // A browser from before a reset may still be closing its old default profile.
+  // Never select that directory for a new login past a reset tombstone.
+  freshProfile ||= !state && revision !== 'missing';
   let profileDir = defaultDir;
   if (typeof savedProfile === 'string' && new RegExp(`^${prefix}[a-zA-Z0-9]{6}$`).test(savedProfile)) {
     profileDir = path.join(CONFIG_DIR, savedProfile);
@@ -135,9 +141,8 @@ export async function createBrowserContext(
     // Persistent contexts start with one page; use it or create one
     const page = context.pages()[0] ?? await context.newPage();
 
-    if (profileDir !== defaultDir) {
-      recoveryProfiles.set(context, { name: path.basename(profileDir), discardOnClose: freshProfile });
-    }
+    launches.set(context, { revision, identity,
+      profile: profileDir === defaultDir ? undefined : path.basename(profileDir), discardOnClose: freshProfile });
     return { context, page };
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
@@ -154,6 +159,8 @@ export async function createBrowserContext(
  * Saves the current browser context's session state.
  */
 export async function saveAuthenticatedSession(context: BrowserContext, allowPartial: boolean): Promise<boolean> {
+  const launch = launches.get(context);
+  if (!launch) throw new Error('Teams browser context was not opened for this login.');
   const state = await context.storageState();
   // MSAL.js v4+ encrypts its localStorage cache; store plaintext entries so
   // token extraction and HTTP refresh can read them. Entries that cannot be
@@ -162,18 +169,16 @@ export async function saveAuthenticatedSession(context: BrowserContext, allowPar
   if (stats.encrypted > 0) {
     log.debug('browser', `MSAL cache entries: ${stats.encrypted} encrypted, ${stats.decrypted} decrypted`);
   }
-  if (!extractSubstrateToken(state) && !(allowPartial && extractSkypeSpacesToken(state))) return false;
-  const profile = recoveryProfiles.get(context);
-  writeSessionState({ ...state, browserProfile: profile?.name });
-  if (profile) profile.discardOnClose = false;
-  clearTokenCache();
-  // Clear cached region config so new session values are picked up
-  clearRegionCache();
+  const principal = resolveTeamsPrincipal(state);
+  if (!principal || (!extractSubstrateToken(state) && !(allowPartial && extractSkypeSpacesToken(state)))) return false;
+  if (launch.identity && launch.identity !== principal.key) throw new Error('Browser account differs from the saved Teams account. Use teams_login with forceNew to switch accounts.');
+  writeSessionState({ ...state, browserProfile: launch.profile }, launch.revision, launch.identity && !allowPartial ? 'update' : 'replace');
+  launch.discardOnClose = false;
   return true;
 }
 
 export async function closeBrowser(manager: BrowserManager): Promise<void> {
   await manager.context.close();
-  const profile = recoveryProfiles.get(manager.context);
-  if (profile?.discardOnClose) fs.rmSync(path.join(CONFIG_DIR, profile.name), { recursive: true, force: true });
+  const launch = launches.get(manager.context);
+  if (launch?.profile && launch.discardOnClose) fs.rmSync(path.join(CONFIG_DIR, launch.profile), { recursive: true, force: true });
 }

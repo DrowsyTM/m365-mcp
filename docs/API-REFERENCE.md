@@ -1706,8 +1706,6 @@ Without this `Prefer` header, the API returns `400 Resource not found for the se
 
 The Teams web app stores meeting recordings on SharePoint/OneDrive. The Substrate WorkingSetFiles API indexes these files with meeting metadata, including the **full transcript JSON** embedded in `ItemProperties.Default.TranscriptJson`.
 
-When the index has no matching recording or returns HTTP `401` or `403`, the tool checks the meeting chat for its transcript link using Teams messaging credentials. If the chat has no link, an original `401` is preserved so the server can refresh credentials. No Graph permission or Azure app registration is required.
-
 **Query Parameters:**
 
 | Parameter | Description | Example |
@@ -1828,7 +1826,9 @@ The `TranscriptJson` field is a JSON string containing the full transcript:
 
 ### Meeting chat fallback
 
-If WorkingSetFiles has no matching recording, the tool checks the meeting chat for a WebVTT transcript. Authenticated downloads are limited to HTTPS on `asyncgw.teams.microsoft.com` and its regional subdomains, on the default port and without URL credentials. Redirects are not followed.
+Without `meetingDate`, the tool checks the meeting chat for the newest WebVTT link when the recording index is empty or rejects authentication. With `meetingDate`, it only uses the recording index: a chat post does not identify which occurrence it belongs to. The date narrows the index's file creation window; compare the returned `recordingStartTime` with the requested meeting when occurrences are close together.
+
+Authenticated chat downloads are limited to HTTPS on `asyncgw.teams.microsoft.com` and its regional subdomains, on the default port and without URL credentials. Redirects are not followed.
 
 ---
 

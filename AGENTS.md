@@ -86,18 +86,18 @@ src/
 - **HTTP utilities**: A centralised client (`utils/http.ts`) provides retry with exponential backoff, timeouts, and rate-limit tracking. Use `httpRequest()` for all new API calls.
 - **Stateless server**: `TeamsServer` holds no browser; login and refresh open the persistent-profile browser, save the session, and close it. Tool handlers take only their validated input.
 - **Tool registry**: Tools are grouped by category (`search-tools.ts`, `message-tools.ts`, etc.) and wired through `tools/registry.ts`.
-- **Auth guards**: `utils/auth-guards.ts` provides reusable, `Result`-returning auth checks plus cached `getTenantId()`, `getRegion()`, and `getTeamsBaseUrl()` helpers.
+- **Auth guards**: `utils/auth-guards.ts` provides reusable, `Result`-returning auth checks and helpers for account and service routing.
 - **Shared constants**: Magic numbers (page sizes, timeouts, thresholds) live in `constants.ts`.
 - **MCP resources**: Passive resources (`teams://me/profile`, `teams://me/favorites`, `teams://status`) provide context discovery without tool calls.
 - **Markdown to Teams HTML**: `markdownToTeamsHtml()` in `utils/parsers.ts` converts markdown (bold, italic, code, code blocks, strikethrough, lists, newlines) to the `RichText/Html` Teams expects. Used by `sendMessage()` and `editMessage()`. When messages contain @mentions or links, `parseContentWithMentionsAndLinks()` applies the same conversion to text between inline elements.
-- **Auto-login on auth failure**: The `CallToolRequestSchema` handler in `server.ts` retries tool calls that fail with `AUTH_REQUIRED`/`AUTH_EXPIRED`, after one core refresh (`refreshTokensViaBrowser()`: HTTP refresh, then headless browser SSO). Auth tools (`teams_login`, `teams_status`) are excluded to avoid loops. Concurrent failures share the same in-flight refresh, so only one runs at a time.
+- **Auto-login on auth failure**: Non-auth tools may retry after a core refresh on `AUTH_REQUIRED`/`AUTH_EXPIRED`, but only under the same verified account. Do not retry group creation when a failed response leaves its outcome unknown.
 
 ### Dynamic Configuration from Session
 
 All tenant-specific config is extracted from the user's session localStorage, so the server works across Teams environments (commercial, GCC, GCC-High, DoD):
 
-- **Region & partition**: From `DISCOVER-REGION-GTM` (e.g. region `amer`, partition `02`), via cached `getRegion()`.
-- **Teams base URL**: From the `chatServiceAfd` URL in `DISCOVER-REGION-GTM` (e.g. `https://teams.microsoft.com`, or `https://teams.microsoft.us` for government clouds), via cached `getTeamsBaseUrl()`.
+- **Region & partition**: From `DISCOVER-REGION-GTM` (e.g. region `amer`, partition `02`), via `getRegion()`.
+- **Teams base URL**: From the `chatServiceAfd` URL in `DISCOVER-REGION-GTM` (e.g. `https://teams.microsoft.com`, or `https://teams.microsoft.us` for government clouds), via `getTeamsBaseUrl()`.
 - **Service URLs**: Full chatsvc, CSA, and mt/part URLs are in the config and passed to endpoint builders.
 
 **Note**: The Substrate search URL (`substrate.office.com`) and the EDU Assignments URL (`assignments.edu.cloud.microsoft`) are hardcoded, as no config source has been found for them. These may need to become configurable if GCC/GCC-High/DoD users report issues.
@@ -113,7 +113,7 @@ All operations use direct API calls. A persistent browser profile (`~/.teams-mcp
 3. **Session fully expired**: Falls back to a visible browser for manual re-login.
 4. **All API operations**: Use cached tokens, no browser.
 
-`teams_login` tries HTTP refresh, then headless SSO before showing a visible browser. If Teams opens with stale credentials and silent SSO times out, interactive recovery starts in a fresh dedicated profile. A successful save selects it for future SSO. An unsuccessful sign-in discards the new profile and preserves the saved session. The exception is `forceNew`, which deletes the whole config directory (browser profile, cookies, MSAL caches, session state, token cache) and goes straight to a visible sign-in. The server supports one account at a time, and a shared profile let a previously signed-in account leak in: Teams kept offering it, and tokens from both accounts sat side by side in the saved session. Long-lived Microsoft session cookies (days/weeks) mean users rarely re-authenticate manually, even though MSAL tokens expire after ~1 hour.
+`teams_login` tries HTTP refresh, then headless SSO before showing a visible browser. If Teams opens with stale credentials and silent SSO times out, interactive recovery starts in a fresh dedicated profile. A successful save selects it for future SSO. The server supports one account at a time and will not use an ambiguous saved session. Use `forceNew` only when explicitly requested: it deletes the local config directory, including profiles and previously saved accounts, before opening a visible sign-in.
 
 A saved session holds only the tokens the browser itself had acquired, and Teams JS mints some lazily — the CSA (chatsvcagg) token behind favorites is routinely absent right after SSO, including after a `forceNew` sign-in from scratch. `teams_login` therefore tops up: if any core credential (Substrate, Skype Spaces, CSA, messaging cookies) is missing it runs one HTTP refresh before returning, so `teams_status` is accurate immediately after login instead of recovering on some later call. Login reports availability for each core capability after the top-up. A partially usable session returns a warning listing the gaps. If no core capability is usable, login returns an authentication error.
 
@@ -138,10 +138,10 @@ Different Teams APIs use different auth mechanisms:
 |-----|-------------|-----------------|
 | **Search / Email / People** (Substrate) | JWT Bearer from MSAL (People also needs `cvid`/`logicalId`) | `getValidSubstrateToken()` |
 | **Messaging / Threads** (chatsvc) | `skypetoken_asm` cookie | `extractMessageAuth()` |
-| **Favorites** (csa/conversationFolders) | CSA token from MSAL + `skypetoken_asm` | `extractCsaToken()` + `extractMessageAuth()` |
+| **Favorites** (csa/conversationFolders) | CSA token from MSAL + `skypetoken_asm` | `requireCsaAuth()` |
 | **Calendar** (mt/part/calendarView) | Skype Spaces token + `skypetoken_asm` | `extractSkypeSpacesToken()` |
 | **Transcripts** (Substrate WorkingSetFiles; fallback: meeting chat recording message's `amsTranscript` WebVTT link on the Teams async media gateway) | Substrate JWT + `Prefer` header; fallback `Authorization: skype_token …` | `getValidSubstrateToken()`, `extractMessageAuth()` |
-| **Files** (Substrate AllFiles) | Substrate JWT + message auth for user MRI | `getValidSubstrateToken()` + `extractMessageAuth()` |
+| **Files** (Substrate AllFiles) | Substrate JWT + Skype cookie for user MRI | `requireSubstrateTokenAsync()` + `requireSkypeAuth()` |
 | **Profiles** (mt/part fetchShortProfile) | Skype Spaces token + `skypetoken_asm` | `requireSkypeSpacesAuthWithConfig()` |
 | **Tags** (mt/part teams/{groupId}/tags) | Skype Spaces token + `skypetoken_asm` | `requireSkypeSpacesAuth()` |
 | **File downloads** (Graph drive items; SharePoint URLs resolved via `/shares`) | Teams client's Graph JWT (aud `https://graph.microsoft.com`); the resulting `downloadUrl` is pre-authenticated and gets no header | `requireGraphTokenAsync()` |
@@ -162,7 +162,7 @@ Two layers work together:
 
 MSAL.js v4+ encrypts its own localStorage cache (`{id, nonce, data}` envelopes; HKDF-SHA256 + AES-256-GCM keyed by the `msal.cache.encryption` session cookie). `auth/msal-cache-crypto.ts` decrypts those entries in Node when the session is saved, when login is being detected, and when an older session is read; entries it cannot decrypt are kept unchanged. Substrate scope matching is case-insensitive because v4 may store scopes lowercased.
 
-Session state and token cache files are encrypted at rest with AES-256-GCM using a key derived from machine-specific values (hostname + username), stored with 0o600 permissions.
+The session file is encrypted at rest with AES-256-GCM using a key derived from hostname and username. See [session files](docs/SESSION-DATA-REFERENCE.md#session-file-locations) for storage and compatibility notes.
 
 ## MCP Tools
 
@@ -264,7 +264,7 @@ Session files live in a per-user config directory (consistent regardless of invo
 - **macOS/Linux**: `~/.teams-mcp-server/`
 - **Windows**: `%APPDATA%\teams-mcp-server\`
 
-Contents: `session-state.json` (encrypted session), `token-cache.json` (encrypted tokens), `browser-profile/` (persistent Chrome/Edge profile). Dev-only: `./debug-output/` (gitignored screenshots/HTML). Reference docs: `docs/API-REFERENCE.md`, `docs/SESSION-DATA-REFERENCE.md`.
+See [session file locations](docs/SESSION-DATA-REFERENCE.md#session-file-locations) and [API reference](docs/API-REFERENCE.md). Dev-only: `./debug-output/` (gitignored screenshots/HTML).
 
 ### Message deep links
 

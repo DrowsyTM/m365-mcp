@@ -5,7 +5,8 @@ vi.mock('./token-extractor.js', () => ({
 }));
 
 vi.mock('./session-store.js', () => ({
-  clearTokenCache: vi.fn(),
+  readSessionSnapshot: () => ({ revision: 'test' }),
+  withSessionTransaction: (operation: () => unknown) => operation(),
 }));
 
 vi.mock('../browser/context.js', () => ({ createBrowserContext: vi.fn(), closeBrowser: vi.fn() }));
