@@ -9,6 +9,7 @@
 import {
   readSessionState,
   writeSessionState,
+  prepareSessionWrite,
   clearSessionState,
   readSessionSnapshot,
   getTeamsOrigin,
@@ -162,7 +163,7 @@ function extractTokenByAudience(audiences: readonly string[], state: SessionStat
 }
 
 /** Remove only the rejected credential; leave other API tokens untouched. */
-export function invalidateAccessToken(token: string): void {
+export async function invalidateAccessToken(token: string): Promise<void> {
   const { state, revision } = readSessionSnapshot();
   if (!state) return;
   let changed = false;
@@ -177,6 +178,7 @@ export function invalidateAccessToken(token: string): void {
     }
   }
   if (!changed) return;
+  await prepareSessionWrite(revision);
   if (resolveTeamsPrincipal(state)) writeSessionState(state, revision, 'update');
   else clearSessionState(revision);
 }

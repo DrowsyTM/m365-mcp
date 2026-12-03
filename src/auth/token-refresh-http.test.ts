@@ -14,6 +14,7 @@ vi.mock('./session-store.js', () => ({
   readSessionSnapshot: () => ({ state: readSessionState(), revision: 'test' }),
   assertSessionCurrent: vi.fn(),
   writeSessionState: vi.fn(),
+  prepareSessionWrite: vi.fn(),
   getTeamsOrigin: vi.fn(),
 }));
 

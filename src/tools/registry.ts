@@ -105,7 +105,7 @@ function isReadOnlyMode(): boolean {
   return process.env.TEAMS_MCP_READ_ONLY === 'true';
 }
 
-function readOnlyError(message: string): ToolResult {
+function readOnlyError(message: string): Extract<ToolResult, { success: false }> {
   return {
     success: false,
     error: createError(ErrorCode.ACCESS_DENIED, message, { suggestions: [] }),
@@ -150,10 +150,11 @@ export function getTool(name: string): RegistryEntry | undefined {
   return toolsByName.get(name);
 }
 
-/**
- * Invokes a tool by name with the given arguments.
- */
-export async function invokeTool(name: string, args: unknown): Promise<ToolResult> {
+/** Validate and enforce the tool policy before doing any session or browser work. */
+export function prepareToolCall(
+  name: string,
+  args: unknown,
+): Extract<ToolResult, { success: false }> | { success: true; invoke: () => Promise<ToolResult> } {
   const tool = getTool(name);
   
   if (!tool) {
@@ -180,8 +181,12 @@ export async function invokeTool(name: string, args: unknown): Promise<ToolResul
     return readOnlyError(`${name} cannot be called with ${flag}: true in read-only mode.`);
   }
 
-  // Invoke handler
-  return tool.handler(parseResult.data);
+  return { success: true, invoke: () => tool.handler(parseResult.data) };
+}
+
+export async function invokeTool(name: string, args: unknown): Promise<ToolResult> {
+  const call = prepareToolCall(name, args);
+  return call.success ? call.invoke() : call;
 }
 
 /**

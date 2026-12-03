@@ -15,8 +15,10 @@ import {
   clearAllLocalData,
   readSessionState,
   withSessionTransaction,
+  withSessionKeyring,
   SessionChangedError,
 } from '../auth/session-store.js';
+import { KeyStoreError } from '../auth/key-store.js';
 import {
   getSubstrateTokenStatus,
   getMessageAuthStatus,
@@ -152,9 +154,9 @@ async function handleLogin(
       deadline,
     );
   } catch (error) {
-    log.warn('login:headless', `Headless SSO failed, falling back to visible browser: ${error instanceof Error ? error.message : String(error)}`);
     await closeBrowser(headless);
-    if (error instanceof SessionChangedError) throw error;
+    if (error instanceof SessionChangedError || error instanceof KeyStoreError) throw error;
+    log.warn('login:headless', `Headless SSO failed, falling back to visible browser: ${error instanceof Error ? error.message : String(error)}`);
     return loginInVisibleBrowser(deadline, error instanceof StaleTeamsSession);
   }
   await closeBrowser(headless);
@@ -200,13 +202,15 @@ async function handleStatus(): Promise<ToolResult> {
 export const loginTool: RegisteredTool<typeof LoginInputSchema> = {
   definition: loginToolDefinition,
   schema: LoginInputSchema,
-  handler: input => withSessionTransaction(() => handleLogin(input)),
+  handler: input => withSessionTransaction(() => withSessionKeyring(
+    () => handleLogin(input), input.forceNew ? 'reset' : 'login',
+  )),
 };
 
 export const statusTool: RegisteredTool<z.ZodObject<Record<string, never>>> = {
   definition: statusToolDefinition,
   schema: z.object({}),
-  handler: handleStatus,
+  handler: () => withSessionKeyring(handleStatus),
 };
 
 /** All auth-related tools. */

@@ -33,11 +33,11 @@ function invalidInput(message: string) {
   return err(createError(ErrorCode.INVALID_INPUT, message));
 }
 
-function handleAssignmentsError<T>(response: Result<T>, token: string): Result<T> {
+async function handleAssignmentsError<T>(response: Result<T>, token: string): Promise<Result<T>> {
   // Never surface AUTH_EXPIRED: it would make the server re-authenticate the
   // whole Teams session (and replay the tool) for this optional feature.
   if (!response.ok && response.error.code === ErrorCode.AUTH_EXPIRED) {
-    invalidateAccessToken(token);
+    await invalidateAccessToken(token);
     return err(createError(ErrorCode.API_ERROR,
       'Assignments rejected its access token; it has been discarded, so a retry will request a new one.', {
         retryable: true,
@@ -474,7 +474,7 @@ export async function actOnSubmission(
       ASSIGNMENTS_API.submission(classId, assignmentId, submissionId),
       { method: 'GET', headers: getAssignmentsHeaders(tokenResult.value) },
     );
-    if (!verification.ok) handleAssignmentsError(verification, tokenResult.value);
+    if (!verification.ok) await handleAssignmentsError(verification, tokenResult.value);
     status = verification.ok ? verification.value.data?.status : undefined;
     const expected = action === 'submit' ? 'submitted' : 'working';
     if (!verification.ok || verification.value.data?.id !== submissionId || status !== expected) {

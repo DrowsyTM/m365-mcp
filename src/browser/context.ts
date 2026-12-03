@@ -23,6 +23,7 @@ import {
   CONFIG_DIR,
   writeSessionState,
   readSessionSnapshot,
+  prepareSessionWrite,
 } from '../auth/session-store.js';
 import { resolveTeamsPrincipal } from '../auth/session-principal.js';
 import { extractSubstrateToken, extractSkypeSpacesToken } from '../auth/token-extractor.js';
@@ -172,6 +173,7 @@ export async function saveAuthenticatedSession(context: BrowserContext, allowPar
   const principal = resolveTeamsPrincipal(state);
   if (!principal || (!extractSubstrateToken(state) && !(allowPartial && extractSkypeSpacesToken(state)))) return false;
   if (launch.identity && launch.identity !== principal.key) throw new Error('Browser account differs from the saved Teams account. Use m365_login with forceNew to switch accounts.');
+  await prepareSessionWrite(launch.revision);
   writeSessionState({ ...state, browserProfile: launch.profile }, launch.revision, launch.identity && !allowPartial ? 'update' : 'replace');
   launch.discardOnClose = false;
   return true;

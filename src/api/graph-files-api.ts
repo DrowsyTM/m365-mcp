@@ -93,7 +93,7 @@ export async function downloadFile(url: string, outputPath: string): Promise<Res
     headers: { Authorization: `Bearer ${tokenResult.value}`, Accept: 'application/json' },
   });
   if (!meta.ok) {
-    const authError = graphAuthError(meta.error, tokenResult.value, 'file');
+    const authError = await graphAuthError(meta.error, tokenResult.value, 'file');
     if (authError) return err(authError);
     if (meta.error.code === ErrorCode.NOT_FOUND) {
       return err(createError(ErrorCode.NOT_FOUND,
@@ -198,9 +198,9 @@ async function streamToFile(
  * ACCESS_DENIED. Never AUTH_REQUIRED/AUTH_EXPIRED, which would trigger the
  * server's auto-login. Returns null for non-auth errors.
  */
-export function graphAuthError(error: McpError, token: string, subject: string): McpError | null {
+export async function graphAuthError(error: McpError, token: string, subject: string): Promise<McpError | null> {
   if (error.code === ErrorCode.AUTH_EXPIRED) {
-    invalidateAccessToken(token);
+    await invalidateAccessToken(token);
     return createError(ErrorCode.API_ERROR,
       'Microsoft Graph rejected its access token; it has been discarded, so a retry will request a new one.',
       { retryable: true });

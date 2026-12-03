@@ -6,6 +6,7 @@ vi.mock('../auth/session-store.js', () => ({
   clearAllLocalData: vi.fn(),
   readSessionState: () => null,
   withSessionTransaction: (operation: () => unknown) => operation(),
+  withSessionKeyring: (operation: () => unknown) => operation(),
   SessionChangedError: class extends Error {},
 }));
 
@@ -26,6 +27,7 @@ vi.mock('../utils/auth-guards.js', () => ({ resetAssignmentsAvailability: vi.fn(
 import { ensureAuthenticated, StaleTeamsSession, TeamsLoginTimeout } from '../browser/auth.js';
 import { loginTool } from './auth-tools.js';
 import { clearAllLocalData } from '../auth/session-store.js';
+import { KeyStoreError } from '../auth/key-store.js';
 import {
   getSubstrateTokenStatus,
   extractSkypeAuth,
@@ -72,6 +74,15 @@ describe('m365_login core credential top-up', () => {
     expect(closeBrowser).toHaveBeenCalledTimes(2);
     expect(vi.mocked(ensureAuthenticated).mock.calls[1][5]).toBe(vi.mocked(ensureAuthenticated).mock.calls[0][5]);
     expect(clearAllLocalData).not.toHaveBeenCalled();
+  });
+
+  it('does not retry successful headless authentication in a visible browser when saving fails', async () => {
+    vi.mocked(getSubstrateTokenStatus).mockReturnValue({ hasToken: false });
+    vi.mocked(createBrowserContext).mockResolvedValue({ page: {}, context: {} } as never);
+    vi.mocked(ensureAuthenticated).mockRejectedValueOnce(new KeyStoreError('KEYRING_UNAVAILABLE'));
+    await expect(loginTool.handler({ forceNew: false })).rejects.toThrow(/OS keyring is unavailable/i);
+    expect(createBrowserContext).toHaveBeenCalledOnce();
+    expect(closeBrowser).toHaveBeenCalledOnce();
   });
 
   it('mints the missing CSA token when the session is otherwise valid', async () => {

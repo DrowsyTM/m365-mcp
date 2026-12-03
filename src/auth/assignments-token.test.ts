@@ -29,11 +29,11 @@ describe('Assignments token selection', () => {
   it('rejects non-access credentials and expired tokens', () => {
     expect(extractAssignmentsToken(state([entry(token(ASSIGNMENTS_APP_ID), 'IdToken'), entry(token(ASSIGNMENTS_APP_ID, -1))]))).toBeNull();
   });
-  it('invalidates only the rejected token', () => {
+  it('invalidates only the rejected token', async () => {
     const rejected = token(ASSIGNMENTS_APP_ID);
     const unrelated = entry(token('graph'));
     vi.mocked(readSessionSnapshot).mockReturnValue({ state: state([entry(rejected), unrelated]), revision: 'test', generation: 'test', identity: 'user' });
-    invalidateAccessToken(rejected);
+    await invalidateAccessToken(rejected);
     expect(vi.mocked(writeSessionState).mock.calls[0][0].origins[0].localStorage).toEqual([unrelated]);
   });
 });

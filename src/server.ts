@@ -23,6 +23,7 @@ import {
   hasSessionState,
   isSessionLikelyExpired,
   withCurrentSession,
+  withSessionKeyring,
 } from './auth/session-store.js';
 import { getUserProfile } from './auth/token-extractor.js';
 import { getAuthCapabilities } from './tools/auth-tools.js';
@@ -32,7 +33,7 @@ import { refreshTokensViaBrowser } from './auth/token-refresh.js';
 import { getFavorites } from './api/csa-api.js';
 
 // Tool registry
-import { getToolDefinitions, invokeTool, isReadOnlyToolCall } from './tools/registry.js';
+import { getToolDefinitions, invokeTool, isReadOnlyToolCall, prepareToolCall } from './tools/registry.js';
 
 // Types
 import { ErrorCode, createError, type McpError } from './types/errors.js';
@@ -152,11 +153,11 @@ export class TeamsServer {
     });
 
     // Handle resource reading
-    server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+    server.setRequestHandler(ReadResourceRequestSchema, async (request, { signal }) => {
       const { uri } = request.params;
 
       switch (uri) {
-        case 'teams://me/profile': {
+        case 'teams://me/profile': return withSessionKeyring(() => {
           const profile = getUserProfile();
           return {
             contents: [
@@ -167,9 +168,9 @@ export class TeamsServer {
               },
             ],
           };
-        }
+        }, 'read', signal);
 
-        case 'teams://me/favorites': {
+        case 'teams://me/favorites': return withSessionKeyring(async () => {
           const result = await withCurrentSession(async () => {
             const favorites = await getFavorites();
             assertSessionCurrent();
@@ -188,9 +189,9 @@ export class TeamsServer {
               },
             ],
           };
-        }
+        }, 'read', signal);
 
-        case 'teams://status': {
+        case 'teams://status': return withSessionKeyring(() => {
           const status = {
             ...getAuthCapabilities(),
             session: {
@@ -208,7 +209,7 @@ export class TeamsServer {
               },
             ],
           };
-        }
+        }, 'read', signal);
 
         default:
           throw new Error(`Unknown resource: ${uri}`);
@@ -225,9 +226,11 @@ export class TeamsServer {
       const { name, arguments: args = {} } = request.params;
 
       try {
+        const call = prepareToolCall(name, args);
+        if (!call.success) return this.formatError(call.error);
         const isAuthTool = Object.hasOwn(TeamsServer.AUTH_TOOL_NAMES, name);
         const execute = async (identity: string | null) => {
-          const result = await invokeTool(name, args);
+          const result = await call.invoke();
           const readOnly = isReadOnlyToolCall(name, args);
           if (result.success) {
             if (readOnly) assertSessionCurrent();
@@ -260,7 +263,9 @@ export class TeamsServer {
             message: `${result.error.message} Automatic re-authentication failed: ${refresh.error.message}`,
           });
         };
-        return await (isAuthTool ? execute(null) : withCurrentSession(({ identity }) => execute(identity)));
+        return await (isAuthTool ? execute(null) : withSessionKeyring(
+          () => withCurrentSession(({ identity }) => execute(identity)), 'read', signal,
+        ));
       } catch (error) {
         if (error instanceof SessionChangedError) return this.sessionChanged();
         const message = error instanceof Error ? error.message : String(error);

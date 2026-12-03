@@ -42,7 +42,7 @@ export async function getEmail(id: string): Promise<Result<EmailDetail>> {
   });
   if (response.ok) return ok(parseGraphEmail(response.value.data));
 
-  const authError = graphAuthError(response.error, token, 'email');
+  const authError = await graphAuthError(response.error, token, 'email');
   if (authError) return err(authError);
   if (response.error.code !== ErrorCode.NOT_FOUND) return response;
   return err(createError(ErrorCode.NOT_FOUND,

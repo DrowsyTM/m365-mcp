@@ -4,7 +4,7 @@
  * Handles reading and writing session state with:
  * - Encryption at rest
  * - Restricted file permissions
- * - Automatic migration from plaintext
+ * - Opt-in migration to OS keyring encryption
  * 
  * Session files are stored in a user-specific config directory (~/.teams-mcp-server/)
  * to ensure consistency regardless of how the server is invoked (npx, global install, etc.).
@@ -15,9 +15,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'path';
+import { setTimeout as delay } from 'node:timers/promises';
 import lockfile from 'proper-lockfile';
 import { encrypt, decrypt, type EncryptedData } from './crypto.js';
-import { getEncryptionKey } from './key-store.js';
+import { getEncryptionKey, KeyStoreError } from './key-store.js';
 import { resolveTeamsPrincipal } from './session-principal.js';
 import { decodeJwtPayload } from '../utils/parsers-people.js';
 import { decryptStorageState } from './msal-cache-crypto.js';
@@ -54,22 +55,22 @@ function rethrowAfterCleanup(error: unknown, cleanup: () => void): never {
   throw error;
 }
 
-function withCredentialFileLock<T>(operation: () => T, target = CONFIG_DIR): T {
-  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-  // The lock is a sibling of its target, so forceNew cannot delete it.
+function withCredentialFileLock<T>(operation: () => T): T {
+  fs.mkdirSync(path.dirname(CONFIG_DIR), { recursive: true, mode: 0o700 });
+  // The lock is a sibling of CONFIG_DIR, so forceNew cannot delete it.
   // Do not take over based on age: a suspended writer might still own the lock.
   const deadline = performance.now() + CREDENTIAL_LOCK_WAIT_MS;
   let sleeper: Int32Array | undefined;
   let release: () => void;
   for (;;) {
     try {
-      release = lockfile.lockSync(target, { realpath: false, stale: Infinity, update: 1_000 });
+      release = lockfile.lockSync(CONFIG_DIR, { realpath: false, stale: Infinity, update: 1_000 });
       break;
     } catch (error) {
       if (!hasCode(error, 'ELOCKED')) throw error;
       if (performance.now() >= deadline) {
         throw new Error(
-          `Credential files are locked. If the lock persists after stopping all connector processes, remove ${target}.lock and retry.`,
+          `Credential files are locked. If the lock persists after stopping all connector processes, remove ${CONFIG_DIR}.lock and retry.`,
           { cause: error },
         );
       }
@@ -140,9 +141,10 @@ export interface SessionSnapshot {
 type SessionScope = Pick<SessionSnapshot, 'generation' | 'identity'>;
 const expectedSession = new AsyncLocalStorage<SessionScope>();
 const transaction = new AsyncLocalStorage<{ revision: string }>();
+const sessionKey = new AsyncLocalStorage<{ key: Buffer | null }>();
 
 /** Caller holds the credential-file lock through the compare and atomic replacement. */
-function writeRecord(state: EncryptedData | null, generation?: string): string {
+function writeRecord(state: EncryptedData | null, generation?: string, preserveTimes?: fs.Stats): string {
   const revision = randomUUID();
   ensureConfigDir();
   const record: DiskRecord = { revision, generation: generation ?? revision, state };
@@ -152,6 +154,7 @@ function writeRecord(state: EncryptedData | null, generation?: string): string {
     try {
       fs.writeFileSync(fd, JSON.stringify(record), 'utf8');
       if (process.platform !== 'win32') fs.fchmodSync(fd, SECURE_FILE_MODE);
+      if (preserveTimes) fs.futimesSync(fd, preserveTimes.atime, preserveTimes.mtime);
       fs.fsyncSync(fd);
     } catch (error) {
       rethrowAfterCleanup(error, () => fs.closeSync(fd));
@@ -190,28 +193,114 @@ function keyringEnabled(): boolean {
   return process.env.TEAMS_MCP_KEYRING === 'true';
 }
 
-/** A single keyring entry may serve several config directories for this OS user. */
-function initializeEncryptionKey(): Buffer {
-  const keyLockTarget = path.join(os.userInfo().homedir, '.teams-mcp-keyring');
-  return withCredentialFileLock(() => getEncryptionKey(true), keyLockTarget);
+/** Key creation is shared across profiles. Never hold a session-file lock over vault I/O. */
+async function initializeEncryptionKey(revision: string, signal?: AbortSignal): Promise<Buffer> {
+  const target = path.join(os.userInfo().homedir, '.teams-mcp-keyring');
+  const deadline = performance.now() + CREDENTIAL_LOCK_WAIT_MS;
+  let release: () => Promise<void>;
+  for (;;) {
+    signal?.throwIfAborted();
+    try {
+      release = await lockfile.lock(target, { realpath: false, stale: Infinity, update: 1_000 });
+      break;
+    } catch (error) {
+      if (!hasCode(error, 'ELOCKED')) throw error;
+      if (performance.now() >= deadline) {
+        throw new KeyStoreError('KEYRING_UNAVAILABLE',
+          `Credential files are locked. If the lock persists after stopping all connector processes, remove ${target}.lock and retry.`);
+      }
+      await delay(CREDENTIAL_LOCK_POLL_MS, undefined, { signal });
+    }
+  }
+  try {
+    signal?.throwIfAborted();
+    const current = readDiskRecord();
+    if (current.revision !== revision || current.state?.version === 2) throw new SessionChangedError();
+    const key = await getEncryptionKey(true);
+    if (!key) throw new KeyStoreError('KEYRING_KEY_ABSENT');
+    return key;
+  } finally {
+    await release();
+  }
 }
 
-function openV2(data: EncryptedData): { plaintext: string; key: Buffer } {
+function legacyPlaintext(data: EncryptedData): string | null {
+  try {
+    const plaintext = decrypt(data);
+    const state: SessionState | null = JSON.parse(plaintext);
+    return state && Array.isArray(state.cookies) && Array.isArray(state.origins) ? plaintext : null;
+  } catch {
+    // Ordinary snapshot reads report unusable v1 files. Do not rewrite them.
+    return null;
+  }
+}
+
+/** Load the vault key once per operation, never from synchronous token getters. */
+export async function withSessionKeyring<T>(
+  operation: () => T | Promise<T>,
+  mode: 'read' | 'login' | 'reset' = 'read',
+  signal?: AbortSignal,
+): Promise<T> {
+  signal?.throwIfAborted();
+  if (!keyringEnabled()) return operation();
+  const record = readDiskRecord();
+  assertRevision(record.revision);
+  assertGeneration(record, expectedSession.getStore());
+  const encrypted = record.state;
+  const plaintext = encrypted?.version === 1 && mode !== 'reset' ? legacyPlaintext(encrypted) : null;
+  let key: Buffer | null = null;
+  if (encrypted?.version === 2) {
+    key = await getEncryptionKey(false);
+    if (!key) throw new KeyStoreError('KEYRING_KEY_ABSENT');
+  } else if (plaintext !== null) {
+    key = await initializeEncryptionKey(record.revision, signal);
+  } else if (mode !== 'read') {
+    // A new sign-in may use an empty slot, but an unavailable vault is not a login failure.
+    key = await getEncryptionKey(false);
+  }
+  signal?.throwIfAborted();
+  assertSessionCurrent(record.revision);
+  if (plaintext !== null && key) {
+    const replacement = encrypt(plaintext, key);
+    withCredentialFileLock(() => {
+      assertSessionCurrent(record.revision);
+      writeRecord(replacement, record.generation ?? record.revision, fs.statSync(SESSION_STATE_PATH));
+    });
+  }
+  return sessionKey.run({ key }, operation);
+}
+
+/** Verify the currently installed key again after network or browser I/O. */
+export async function prepareSessionWrite(revision: string): Promise<void> {
+  if (!keyringEnabled()) return;
+  const scope = sessionKey.getStore();
+  if (!scope) throw new Error('Keyring session write was not prepared.');
+  const record = readDiskRecord();
+  assertRevision(record.revision, revision);
+  assertGeneration(record, expectedSession.getStore());
+  const key = record.state?.version === 2 ? await getEncryptionKey(false) : await initializeEncryptionKey(revision);
+  if (!key) throw new KeyStoreError('KEYRING_KEY_ABSENT');
+  assertSessionCurrent(revision);
+  scope.key = key;
+}
+
+function openV2(data: EncryptedData): string {
   if (!keyringEnabled()) {
     throw new Error('This Teams session uses OS keyring encryption. Set TEAMS_MCP_KEYRING=true to open it.');
   }
-  const key = getEncryptionKey(false);
+  const key = sessionKey.getStore()?.key;
+  if (!key) throw new KeyStoreError('KEYRING_KEY_ABSENT');
   try {
-    return { plaintext: decrypt(data, key), key };
+    return decrypt(data, key);
   } catch {
-    throw new Error('The OS keyring key could not decrypt the saved Teams session. Restore the matching key and session file.');
+    throw new KeyStoreError('KEYRING_KEY_INVALID', 'The OS keyring key could not decrypt the saved Teams session. Restore the matching key and session file.');
   }
 }
 
 function unpack(record: DiskRecord, v2Plaintext?: string): SessionSnapshot {
   let state: SessionState | null = null;
   if (record.state) {
-    const protectedPlaintext = record.state.version === 2 ? v2Plaintext ?? openV2(record.state).plaintext : undefined;
+    const protectedPlaintext = record.state.version === 2 ? v2Plaintext ?? openV2(record.state) : undefined;
     try {
       state = JSON.parse(protectedPlaintext ?? decrypt(record.state));
       if (state) decryptStorageState(state);
@@ -256,14 +345,6 @@ export function readSessionSnapshot(): SessionSnapshot {
   assertGeneration(record, bound);
   const snapshot = unpack(record);
   if (bound && snapshot.identity !== bound.identity) throw new SessionChangedError();
-  const { state, generation } = snapshot;
-  if (state && keyringEnabled() && record.state?.version === 1) {
-    return withCredentialFileLock(() => {
-      if (readDiskRecord().revision !== record.revision) throw new SessionChangedError();
-      const revision = writeRecord(encrypt(JSON.stringify(state), initializeEncryptionKey()), generation);
-      return { ...snapshot, revision };
-    });
-  }
   return snapshot;
 }
 
@@ -310,13 +391,13 @@ function publish(state: SessionState | null, expectedRevision: string, continuin
     const current = readDiskRecord();
     if (current.revision !== expectedRevision) throw new SessionChangedError();
     assertRevision(current.revision);
-    // Verify an existing protected record even on replacements and clears.
-    // Only a new v2 publication may initialize the key.
-    const protectedSession = current.state?.version === 2 ? openV2(current.state) : undefined;
-    if (continuingIdentity && unpack(current, protectedSession?.plaintext).identity !== continuingIdentity) {
+    // Verify a protected record before allowing a replacement or clear.
+    const plaintext = current.state?.version === 2 ? openV2(current.state) : undefined;
+    if (continuingIdentity && unpack(current, plaintext).identity !== continuingIdentity) {
       throw new SessionChangedError();
     }
-    const key = protectedSession?.key ?? (state && keyringEnabled() ? initializeEncryptionKey() : undefined);
+    const key = state && keyringEnabled() ? sessionKey.getStore()?.key ?? undefined : undefined;
+    if (state && keyringEnabled() && !key) throw new KeyStoreError('KEYRING_KEY_ABSENT');
     const encrypted = state && encrypt(JSON.stringify(state), key);
     writeRecord(encrypted, continuingIdentity ? current.generation ?? current.revision : undefined);
   });

@@ -26,6 +26,7 @@ import {
   readSessionSnapshot,
   assertSessionCurrent,
   writeSessionState,
+  prepareSessionWrite,
   getTeamsOrigin,
   type SessionState,
 } from './session-store.js';
@@ -599,6 +600,7 @@ export async function refreshTokensViaHttp(resource: 'core' | OnDemandResource =
   if (resolveTeamsPrincipal(state)?.key !== principal.key) {
     return err(createError(ErrorCode.AUTH_INTERACTION_REQUIRED, 'Token refresh returned inconsistent Teams credentials.'));
   }
+  await prepareSessionWrite(revision);
   writeSessionState(state, revision, 'update');
 
   log.info('token-refresh-http', `Refreshed ${tokensRefreshed} of ${scopes.length} tokens` +
