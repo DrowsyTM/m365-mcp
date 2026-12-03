@@ -1,4 +1,4 @@
-# M365 MCP — Teams, Outlook email, and calendar
+# M365 MCP — Teams, Outlook, and Calendar
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Node.js runtime](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org/)
