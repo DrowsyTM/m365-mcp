@@ -163,6 +163,9 @@ export const DEFAULT_MEETING_LIMIT = 50;
 /** Maximum limit for meeting results. */
 export const MAX_MEETING_LIMIT = 200;
 
+/** Maximum difference between the requested and indexed start when no exact start matches. */
+export const TRANSCRIPT_START_TOLERANCE_MINUTES = 5;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Files
 // ─────────────────────────────────────────────────────────────────────────────

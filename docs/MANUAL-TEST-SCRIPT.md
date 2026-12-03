@@ -209,6 +209,7 @@ Uses the same Substrate token as Teams search — no additional login required. 
 ```
 Returns: meeting title, speakers list, entry count, and full formatted transcript with timestamps.
 Note: Only works for meetings where transcription was enabled.
+For two occurrences in one recurring chat, request the older `startTime` and check the returned recording start and transcript. If the index has only the newer occurrence, expect `NOT_FOUND`, not the newer transcript or a chat download.
 
 ### React to a message
 ```

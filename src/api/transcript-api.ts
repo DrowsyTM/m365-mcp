@@ -10,11 +10,12 @@
 
 import { httpRequest } from '../utils/http.js';
 import { type Result, ok, err } from '../types/result.js';
+import type { RawTranscriptItem } from '../types/api-responses.js';
 import { ErrorCode, createError } from '../types/errors.js';
 import { requireMessageAuth, requireSubstrateTokenAsync } from '../utils/auth-guards.js';
 import { formatTranscriptText, parseVttTranscript, type TranscriptEntry } from '../utils/parsers.js';
 import { getThreadMessages } from './chatsvc-messaging.js';
-import { MAX_THREAD_LIMIT } from '../constants.js';
+import { MAX_THREAD_LIMIT, TRANSCRIPT_START_TOLERANCE_MINUTES } from '../constants.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -40,6 +41,12 @@ export interface TranscriptResult {
   speakers: string[];
 }
 
+interface OccurrenceRequest {
+  startTime: number;
+  dateOnly: boolean;
+  subMillisecondDigits: string;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Constants
 // ─────────────────────────────────────────────────────────────────────────────
@@ -53,6 +60,11 @@ const TRANSCRIPT_MEDIA_HOST = 'asyncgw.teams.microsoft.com';
 // Recurring meetings share a chat. Its message timestamps are not recording metadata.
 const UNVERIFIED_CHAT_OCCURRENCE =
   'No verified transcript for the requested occurrence: meeting chat links do not identify the recording occurrence.';
+
+const UTC_DAY_MS = 24 * 60 * 60 * 1000;
+const START_TOLERANCE_MS = TRANSCRIPT_START_TOLERANCE_MINUTES * 60 * 1000;
+const ISO_CALENDAR_DATE = /^(?:\d{4}|[+-]\d{6})-\d{2}-\d{2}$/;
+const ISO_OFFSET_TIMESTAMP = /^((?:\d{4}|[+-]\d{6})-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i;
 
 /** Fields to select from WorkingSetFiles. */
 const WORKING_SET_SELECT = [
@@ -77,35 +89,37 @@ const WORKING_SET_SELECT = [
  * meeting thread, then extracts the embedded TranscriptJson.
  * 
  * @param threadId - The meeting thread ID (e.g., "19:meeting_xxx@thread.v2")
- * @param meetingDate - ISO date or date/time to filter indexed files; disables the unverified meeting chat fallback
+ * @param meetingDate - ISO UTC date or offset-bearing timestamp to match indexed recording starts; disables chat fallback
  * @returns Parsed transcript with entries and formatted text
  */
 export async function getTranscriptContent(
   threadId: string,
   meetingDate?: string
 ): Promise<Result<TranscriptResult>> {
+  let occurrence: OccurrenceRequest | undefined;
+  if (meetingDate !== undefined) {
+    const input = meetingDate.trim();
+    const dateOnly = ISO_CALENDAR_DATE.test(input);
+    const startTime = dateOnly ? parseCalendarDay(input) : parseOffsetTimestamp(input);
+    if (!Number.isFinite(startTime)) {
+      return err(createError(ErrorCode.INVALID_INPUT, 'meetingDate must be an ISO date or a timestamp with Z or a UTC offset.'));
+    }
+    occurrence = {
+      startTime,
+      dateOnly,
+      subMillisecondDigits: dateOnly ? '' : getSubMillisecondDigits(input),
+    };
+  }
+
   const authResult = await requireSubstrateTokenAsync();
   if (!authResult.ok) return authResult;
   const token = authResult.value;
 
-  // File creation time limits the index lookup; it is not an occurrence ID.
-  let dateFilter = '';
-  if (meetingDate !== undefined) {
-    const date = new Date(meetingDate);
-    const dayBefore = new Date(date);
-    dayBefore.setDate(dayBefore.getDate() - 1);
-    const dayAfter = new Date(date);
-    dayAfter.setDate(dayAfter.getDate() + 1);
-    if (!Number.isFinite(dayBefore.getTime()) || !Number.isFinite(dayAfter.getTime())) {
-      return err(createError(ErrorCode.INVALID_INPUT, 'meetingDate must be an ISO date or date/time.'));
-    }
-    dateFilter = ` AND FileCreatedTime gt ${dayBefore.toISOString()} AND FileCreatedTime lt ${dayAfter.toISOString()}`;
-  }
-
-  const filter = `ItemProperties/Default/MeetingThreadId eq '${threadId}'${dateFilter}`;
+  // File creation can lag the recording start and hide other occurrences.
+  const filter = `ItemProperties/Default/MeetingThreadId eq '${threadId}'`;
   const url = `${WORKING_SET_FILES_URL}?$filter=${encodeURIComponent(filter)}&$orderby=${encodeURIComponent('FileCreatedTime desc')}&$select=${encodeURIComponent(WORKING_SET_SELECT)}`;
 
-  const response = await httpRequest<Record<string, unknown>>(
+  const response = await httpRequest<{ value?: unknown; '@odata.nextLink'?: string }>(
     url,
     {
       method: 'GET',
@@ -142,8 +156,20 @@ export async function getTranscriptContent(
     ));
   }
 
-  const data = response.value.data;
-  const items = data.value as Array<Record<string, unknown>> | undefined;
+  if (occurrence && response.value.data?.['@odata.nextLink']) {
+    return err(createError(ErrorCode.NOT_FOUND, 'The recording index is incomplete; a unique recording start could not be verified.', {
+      suggestions: ['Open the requested occurrence in Teams to find its transcript'],
+    }));
+  }
+
+  const rawItems = response.value.data?.value;
+  if (rawItems != null && !Array.isArray(rawItems)) {
+    const message = 'The recording index returned an invalid recording list.';
+    return occurrence
+      ? err(createError(ErrorCode.NOT_FOUND, `${message} ${UNVERIFIED_CHAT_OCCURRENCE}`))
+      : err(createError(ErrorCode.API_ERROR, message, { retryable: false }));
+  }
+  const items: readonly RawTranscriptItem[] | null | undefined = rawItems;
 
   if (!items || items.length === 0) {
     if (meetingDate !== undefined) {
@@ -165,12 +191,17 @@ export async function getTranscriptContent(
     ));
   }
 
-  const item = items[0];
-  const props = (item.ItemProperties as Record<string, unknown>)?.Default as Record<string, unknown> | undefined;
-  const viz = item.Visualization as Record<string, unknown> | undefined;
+  let item = items[0];
+  if (occurrence) {
+    const selection = selectIndexedOccurrence(items, occurrence);
+    if (!selection.ok) return selection;
+    item = selection.value;
+  }
+  const props = item?.ItemProperties?.Default;
+  const viz = item?.Visualization;
 
   // Extract TranscriptJson
-  const transcriptJsonStr = props?.TranscriptJson as string | undefined;
+  const transcriptJsonStr = props?.TranscriptJson;
   if (!transcriptJsonStr) {
     return err(createError(
       ErrorCode.NOT_FOUND,
@@ -208,10 +239,78 @@ export async function getTranscriptContent(
   }));
 
   return ok(buildTranscriptResult(threadId, entries, {
-    meetingTitle: viz?.Title as string | undefined,
+    meetingTitle: viz?.Title,
     recordingStartTime: props?.RecordingStartDateTime as string | undefined,
     recordingEndTime: props?.RecordingEndDateTime as string | undefined,
   }));
+}
+
+function parseCalendarDay(day: string): number {
+  // Date.parse can silently normalize dates such as February 30 into March.
+  const midnight = new Date(`${day}T00:00:00Z`);
+  return midnight.getUTCDate() === Number(day.slice(-2)) ? midnight.getTime() : NaN;
+}
+
+function parseOffsetTimestamp(timestamp: string): number {
+  const day = ISO_OFFSET_TIMESTAMP.exec(timestamp)?.[1];
+  return day && Number.isFinite(parseCalendarDay(day)) ? Date.parse(timestamp) : NaN;
+}
+
+function getSubMillisecondDigits(start: string): string {
+  // Date.parse truncates after milliseconds; retain the remaining digits for exact and boundary comparisons.
+  return /[T ]\d{2}:\d{2}:\d{2}\.\d{3}(\d+)/i.exec(start)?.[1].replace(/0+$/, '') ?? '';
+}
+
+function selectIndexedOccurrence(
+  items: readonly RawTranscriptItem[],
+  { startTime, dateOnly, subMillisecondDigits }: OccurrenceRequest,
+): Result<RawTranscriptItem> {
+  let exact: RawTranscriptItem | undefined;
+  let match: RawTranscriptItem | undefined;
+  let matches = 0;
+  for (const item of items) {
+    const start = item?.ItemProperties?.Default?.RecordingStartDateTime;
+    const indexedStart = typeof start === 'string' ? parseOffsetTimestamp(start) : NaN;
+    if (typeof start !== 'string' || !Number.isFinite(indexedStart)) {
+      // An unverified row could be another match, so uniqueness cannot be established.
+      return err(createError(ErrorCode.NOT_FOUND, `A recording has no verifiable start timestamp. ${UNVERIFIED_CHAT_OCCURRENCE}`));
+    }
+
+    const delta = indexedStart - startTime;
+    if (dateOnly) {
+      if (delta < 0 || delta >= UTC_DAY_MS) continue;
+    } else {
+      const distance = Math.abs(delta);
+      if (distance > START_TOLERANCE_MS) continue;
+      if (distance === 0 || distance === START_TOLERANCE_MS) {
+        // Compare fractional digits lexically after stripping trailing zeros.
+        const digits = getSubMillisecondDigits(start);
+        if (delta === 0 && digits === subMillisecondDigits) {
+          if (exact) {
+            return err(createError(ErrorCode.NOT_FOUND, 'Multiple indexed recordings have the exact requested start timestamp.'));
+          }
+          exact = item;
+          continue;
+        }
+        if ((delta === START_TOLERANCE_MS && digits > subMillisecondDigits) ||
+          (delta === -START_TOLERANCE_MS && digits < subMillisecondDigits)) continue;
+      }
+    }
+    match = item;
+    matches++;
+  }
+
+  if (exact) return ok(exact);
+  if (matches > 1) {
+    return dateOnly
+      ? err(createError(ErrorCode.NOT_FOUND, 'Multiple indexed recordings started on the requested UTC day.', {
+        suggestions: ['Provide the meeting start timestamp instead of a date-only value.'],
+      }))
+      : err(createError(ErrorCode.NOT_FOUND, `Multiple indexed recordings started within ${TRANSCRIPT_START_TOLERANCE_MINUTES} minutes of the requested timestamp, and none matched exactly.`));
+  }
+  return match
+    ? ok(match)
+    : err(createError(ErrorCode.NOT_FOUND, `No indexed recording start matched the requested ${dateOnly ? 'UTC day' : 'timestamp'}. ${UNVERIFIED_CHAT_OCCURRENCE}`));
 }
 
 function buildTranscriptResult(

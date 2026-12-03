@@ -1710,15 +1710,13 @@ The Teams web app stores meeting recordings on SharePoint/OneDrive. The Substrat
 
 | Parameter | Description | Example |
 |-----------|-------------|--------|
-| `$filter` | Filter by meeting thread ID and optional date range | See below |
+| `$filter` | Filter by meeting thread ID | See below |
 | `$orderby` | Sort order | `FileCreatedTime desc` |
 | `$select` | Fields to return | See below |
 
 **Filter by Meeting Thread ID:**
 ```
 $filter=ItemProperties/Default/MeetingThreadId eq '19:meeting_xxx@thread.v2'
-  AND FileCreatedTime gt 2026-02-09T00:00:00.000Z
-  AND FileCreatedTime lt 2026-02-11T00:00:00.000Z
 ```
 
 **Alternative Filter (by ICalUId):**
@@ -1741,8 +1739,6 @@ ItemProperties/Default/DocumentLink
 ```
 GET https://substrate.office.com/api/beta/me/WorkingSetFiles/
   ?$filter=ItemProperties/Default/MeetingThreadId eq '19:meeting_abc@thread.v2'
-    AND FileCreatedTime gt 2026-02-09T00:00:00.000Z
-    AND FileCreatedTime lt 2026-02-11T00:00:00.000Z
   &$orderby=FileCreatedTime desc
   &$select=SharePointItem,Visualization,ItemProperties/Default/TranscriptJson,...
 ```
@@ -1826,7 +1822,7 @@ The `TranscriptJson` field is a JSON string containing the full transcript:
 
 ### Meeting chat fallback
 
-Without `meetingDate`, the tool checks the meeting chat for the newest WebVTT link when the recording index is empty or rejects authentication. With `meetingDate`, it only uses the recording index: a chat post does not identify which occurrence it belongs to. The date narrows the index's file creation window; compare the returned `recordingStartTime` with the requested meeting when occurrences are close together.
+Without `meetingDate`, the tool checks the meeting chat for the newest WebVTT link when the recording index is empty or rejects authentication. With `meetingDate`, it only uses the recording index: a chat post does not identify which occurrence it belongs to. A timestamp must include `Z` or a UTC offset. It prefers a unique exact recording start; otherwise it accepts only one indexed recording starting within five minutes of the requested time. A date without a time accepts only one recording starting on that UTC day. File creation time can differ from recording start, so it is not used to exclude candidates. If the index reports more pages or provides no verifiable match, the tool returns `NOT_FOUND` instead of using the newest file.
 
 Authenticated chat downloads are limited to HTTPS on `asyncgw.teams.microsoft.com` and its regional subdomains, on the default port and without URL credentials. Redirects are not followed.
 

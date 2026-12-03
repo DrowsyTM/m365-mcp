@@ -30,7 +30,19 @@ function recordingMessage(time: string, occurrence: string) {
 const olderRecording = recordingMessage('2026-12-01T12:30:00Z', 'older');
 const newerRecording = recordingMessage('2026-12-02T12:30:00Z', 'newer');
 
-function stubTeamsResponses(status: number, messages: RawChatsvcMessage[], items: unknown[] = [], slowIndex = false) {
+function indexedRecording(text: string, start: unknown, overrides: Record<string, unknown> = {}) {
+  return {
+    ItemProperties: {
+      Default: {
+        RecordingStartDateTime: start,
+        TranscriptJson: JSON.stringify({ entries: [{ speakerDisplayName: 'Bob', text }] }),
+        ...overrides,
+      },
+    },
+  };
+}
+
+function stubTeamsResponses(status: number, messages: RawChatsvcMessage[], items: unknown = [], slowIndex = false) {
   const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
     const { origin, pathname } = new URL(url);
     if (origin === 'https://substrate.office.com' && pathname === '/api/beta/me/WorkingSetFiles/') {
@@ -167,5 +179,216 @@ describe('transcript lookup with a recording index', () => {
       ok: false,
       error: { code: ErrorCode.INVALID_INPUT },
     });
+  });
+});
+
+describe('indexed occurrence selection', () => {
+  const requestedStart = '2026-12-02T12:00:00Z';
+  const requested = {
+    ...indexedRecording('requested', '2026-12-02T13:00:00+01:00'),
+    FileCreatedTime: '2026-12-02T12:30:00Z',
+  };
+  const newer = {
+    ...indexedRecording('newer', '2026-12-03T11:00:00Z'),
+    FileCreatedTime: '2026-12-03T11:30:00Z',
+  };
+
+  it('selects the older verified occurrence from a file-creation-ordered index', async () => {
+    stubTeamsResponses(200, [newerRecording], [newer, requested]);
+
+    expect(await getTranscriptContent(THREAD_ID, requestedStart)).toMatchObject({
+      ok: true,
+      value: { recordingStartTime: '2026-12-02T13:00:00+01:00', entries: [{ text: 'requested' }] },
+    });
+  });
+
+  it('does not select an indexed recording 23h late or fall back to chat', async () => {
+    const fetchMock = stubTeamsResponses(200, [newerRecording, olderRecording], [newer]);
+
+    expect(await getTranscriptContent(THREAD_ID, requestedStart)).toMatchObject({
+      ok: false,
+      error: { code: ErrorCode.NOT_FOUND },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('still selects the newest indexed recording without a date', async () => {
+    stubTeamsResponses(200, [olderRecording], [newer, requested]);
+
+    expect(await getTranscriptContent(THREAD_ID)).toMatchObject({
+      ok: true,
+      value: { entries: [{ text: 'newer' }] },
+    });
+  });
+
+  it('includes UTC midnight and excludes the previous and next UTC days for a date-only request', async () => {
+    stubTeamsResponses(200, [], [
+      indexedRecording('next day', '2026-12-02T19:00:00-05:00'),
+      indexedRecording('previous day', '2026-12-02T00:59:59+01:00'),
+      indexedRecording('midnight', '2026-12-01T19:00:00-05:00'),
+    ]);
+
+    expect(await getTranscriptContent(THREAD_ID, '2026-12-02')).toMatchObject({
+      ok: true,
+      value: { entries: [{ text: 'midnight' }] },
+    });
+  });
+
+  it.each(['2026-03-08T23:45:00Z', '2026-03-09T00:20:00Z'])(
+    'includes a second start on the UTC day even when its file was created at %s',
+    async lateFileCreated => {
+      const recordings = [
+        { ...indexedRecording('late', '2026-03-08T23:40:00Z'), FileCreatedTime: lateFileCreated },
+        { ...indexedRecording('early', '2026-03-08T12:00:00Z'), FileCreatedTime: '2026-03-08T12:30:00Z' },
+      ];
+      const fetchMock = vi.fn(async (url: string) => {
+        const filter = new URL(url).searchParams.get('$filter') ?? '';
+        const cutoff = /FileCreatedTime lt (\S+)/.exec(filter)?.[1];
+        const visible = cutoff
+          ? recordings.filter(item => Date.parse(item.FileCreatedTime) < Date.parse(cutoff))
+          : recordings;
+        return Response.json({ value: visible });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      expect(await getTranscriptContent(THREAD_ID, '2026-03-08')).toMatchObject({
+        ok: false,
+        error: { code: ErrorCode.NOT_FOUND, message: expect.stringMatching(/multiple.*UTC day/i) },
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('accepts an explicit offset but rejects a repeated local hour without one', async () => {
+    const firstStart = '2026-11-01T01:30:00-04:00';
+    const secondStart = '2026-11-01T01:30:00-05:00';
+    const fetchMock = stubTeamsResponses(200, [], [
+      indexedRecording('second', secondStart),
+      indexedRecording('first', firstStart),
+    ]);
+
+    expect(await getTranscriptContent(THREAD_ID, '2026-11-01T01:30:00')).toMatchObject({
+      ok: false,
+      error: { code: ErrorCode.INVALID_INPUT },
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    for (const [start, text] of [[firstStart, 'first'], [secondStart, 'second']]) {
+      expect(await getTranscriptContent(THREAD_ID, start)).toMatchObject({
+        ok: true,
+        value: { entries: [{ text }] },
+      });
+    }
+  });
+
+  it.each(['2026-12-02', requestedStart])('does not select a dated transcript from an incomplete index (%s)', async date => {
+    const fetchMock = vi.fn(async () => Response.json({
+      value: [requested],
+      '@odata.nextLink': '/api/beta/me/WorkingSetFiles/?$skiptoken=fixture',
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect(await getTranscriptContent(THREAD_ID, date)).toMatchObject({
+      ok: false,
+      error: { code: ErrorCode.NOT_FOUND, message: expect.stringMatching(/incomplete/i) },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('advises a timestamp when multiple recordings start on the requested UTC day', async () => {
+    const fetchMock = stubTeamsResponses(200, [newerRecording], [
+      requested,
+      indexedRecording('midnight', '2026-12-02T00:00:00Z'),
+    ]);
+
+    expect(await getTranscriptContent(THREAD_ID, '2026-12-02')).toMatchObject({
+      ok: false,
+      error: { code: ErrorCode.NOT_FOUND, suggestions: [expect.stringMatching(/timestamp/i)] },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('prefers a unique exact start over multiple nearby starts', async () => {
+    stubTeamsResponses(200, [], [
+      indexedRecording('late', '2026-12-02T12:01:00Z'),
+      requested,
+      indexedRecording('early', '2026-12-02T11:56:00Z'),
+    ]);
+
+    expect(await getTranscriptContent(THREAD_ID, requestedStart)).toMatchObject({
+      ok: true,
+      value: { entries: [{ text: 'requested' }] },
+    });
+  });
+
+  it('does not treat a sub-millisecond difference as an exact start', async () => {
+    stubTeamsResponses(200, [], [
+      indexedRecording('late', '2026-12-02T12:00:00.0000001Z'),
+      requested,
+    ]);
+
+    expect(await getTranscriptContent(THREAD_ID, requestedStart)).toMatchObject({
+      ok: true,
+      value: { entries: [{ text: 'requested' }] },
+    });
+  });
+
+  it.each(['2026-12-02T12:05:00Z', '2026-12-02T11:55:00Z'])('accepts a unique near start at the five-minute boundary (%s)', async start => {
+    stubTeamsResponses(200, [], [newer, indexedRecording('within tolerance', start)]);
+
+    expect(await getTranscriptContent(THREAD_ID, requestedStart)).toMatchObject({
+      ok: true,
+      value: { entries: [{ text: 'within tolerance' }] },
+    });
+  });
+
+  it.each([
+    ['just outside the close window', [indexedRecording('late', '2026-12-02T12:05:00.0000001Z')]],
+    ['multiple nearby starts', [indexedRecording('closer', '2026-12-02T12:00:01Z'), indexedRecording('late', '2026-12-02T12:01:00Z')]],
+    ['duplicate exact starts', [requested, indexedRecording('same instant', requestedStart)]],
+    ['a missing start', [requested, indexedRecording('missing', undefined, { RecordingEndDateTime: requestedStart })]],
+    ['a numeric start', [indexedRecording('numeric', Date.parse(requestedStart))]],
+    ['an unparseable start', [indexedRecording('invalid', 'not a timestamp')]],
+    ['a start without a time zone', [indexedRecording('local', '2026-12-02T12:00:00')]],
+    ['a null row', [null, requested]],
+    ['a malformed collection', { 0: requested, length: 1 }],
+  ])('returns NOT_FOUND without chat for %s', async (_case, items) => {
+    const fetchMock = stubTeamsResponses(200, [newerRecording, olderRecording], items);
+
+    expect(await getTranscriptContent(THREAD_ID, requestedStart)).toMatchObject({
+      ok: false,
+      error: { code: ErrorCode.NOT_FOUND },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not match a non-existent index date that Date would roll into the next month', async () => {
+    stubTeamsResponses(200, [], [indexedRecording('false exact match', '2026-02-30T12:00:00Z')]);
+
+    expect(await getTranscriptContent(THREAD_ID, '2026-03-02T12:00:00Z')).toMatchObject({
+      ok: false,
+      error: { code: ErrorCode.NOT_FOUND },
+    });
+  });
+
+  it('rejects a non-existent requested ISO date that Date would roll into the next month', async () => {
+    stubTeamsResponses(200, [], [indexedRecording('March recording', '2026-03-02T00:00:00Z')]);
+
+    expect(await getTranscriptContent(THREAD_ID, '2026-02-30')).toMatchObject({
+      ok: false,
+      error: { code: ErrorCode.INVALID_INPUT },
+    });
+  });
+
+  it('does not substitute a nearby transcript or chat when the verified recording has no transcript', async () => {
+    const fetchMock = stubTeamsResponses(200, [newerRecording, olderRecording], [
+      indexedRecording('nearby with transcript', '2026-12-02T12:00:01Z'),
+      indexedRecording('exact without transcript', requestedStart, { TranscriptJson: undefined }),
+    ]);
+
+    expect(await getTranscriptContent(THREAD_ID, requestedStart)).toMatchObject({
+      ok: false,
+      error: { code: ErrorCode.NOT_FOUND, message: expect.stringMatching(/recording found but no transcript/i) },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

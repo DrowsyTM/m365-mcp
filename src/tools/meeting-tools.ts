@@ -11,6 +11,7 @@ import { getTranscriptContent } from '../api/transcript-api.js';
 import {
   DEFAULT_MEETING_LIMIT,
   MAX_MEETING_LIMIT,
+  TRANSCRIPT_START_TOLERANCE_MINUTES,
 } from '../constants.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -80,7 +81,7 @@ async function handleGetMeetings(
 
 const getTranscriptToolDefinition: Tool = {
   name: 'teams_get_transcript',
-  description: 'Get the transcript of a Teams meeting using its threadId from teams_get_meetings. Returns formatted transcript text with timestamps and speaker names, plus recording start and end times when available. The meeting must have had transcription enabled. With meetingDate, the recording index uses a file-creation window, which may include nearby occurrences. Without meetingDate, an empty or inaccessible index can fall back to the newest transcript link in recent meeting chat messages.',
+  description: 'Get the transcript of a Teams meeting using its threadId from teams_get_meetings. Returns formatted transcript text with timestamps and speaker names, plus recording start and end times when available. The meeting must have had transcription enabled. With meetingDate, the tool matches indexed recording starts and reports not found when it cannot verify a unique match. Omit meetingDate to select the newest indexed recording; only then can an empty or inaccessible index fall back to the newest transcript link in recent meeting chat messages.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -90,7 +91,7 @@ const getTranscriptToolDefinition: Tool = {
       },
       meetingDate: {
         type: 'string',
-        description: 'Optional ISO date or date/time (e.g., startTime from teams_get_meetings). Narrows the file-creation search to about one day before and after the date. The tool reports no verified match if the index is empty or inaccessible because recurring meeting chat links do not identify the occurrence.',
+        description: `Optional ISO date or date/time with Z or a UTC offset (e.g., startTime from teams_get_meetings). A timestamp prefers a unique exact recording start; if none matches exactly, only a single start within ${TRANSCRIPT_START_TOLERANCE_MINUTES} minutes is accepted. A date alone requires a single recording start on that UTC day. If more than one recording starts that day, provide a timestamp. Chat fallback is available only without meetingDate.`,
       },
     },
     required: ['threadId'],
