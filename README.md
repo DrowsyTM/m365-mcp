@@ -355,6 +355,12 @@ If your session expires, call `m365_login`.
 
 The connector uses one account at a time. If it cannot identify a single account from your saved session, sign in with a dedicated profile using `m365_login` with `forceNew: true` (full mode only). This deletes the saved login and browser profile. Automatic recovery does not replay a request if it cannot verify that the signed-in account stayed the same.
 
+### Optional OS keyring encryption
+
+Set `TEAMS_MCP_KEYRING=true` in your MCP server's `env` or in the shell that runs `msteams`. New sessions use a random key stored in Windows Credential Manager, macOS Keychain, or Linux Secret Service. An existing readable session migrates automatically. Linux requires an available, unlocked Secret Service. The default is unchanged when the flag is unset.
+
+Keep the flag enabled after migration. Do not run older builds against the same profile. A backup of the encrypted file alone cannot restore the session without its matching OS key. See [session recovery](docs/SESSION-DATA-REFERENCE.md#encryption) before switching back.
+
 ## Development
 
 Follow [Build the fork](#build-the-fork) to set up your checkout.

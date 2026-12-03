@@ -435,11 +435,11 @@ If API calls fail with 404 or redirect errors:
 
 ### Encryption
 
-Session files are encrypted at rest using AES-256-GCM with a key derived from:
-- Hostname
-- Username
+By default, `session-state.json` uses AES-256-GCM with a key derived from the local hostname and username (v1). This does not protect a copied file from someone who knows those values.
 
-This means session files are machine-specific and cannot be copied between computers.
+Set `TEAMS_MCP_KEYRING=true` to use a random key in Windows Credential Manager, macOS Keychain, or Linux Secret Service (v2). The next successful read of a v1 session migrates it under the same lock used to save sessions. Linux needs an available, unlocked Secret Service; there is no fallback to another store.
+
+Keep the flag enabled for every connector process sharing a v2 session. If the key is missing, invalid, or cannot decrypt the file, the connector reports the error rather than creating a replacement key or overwriting the file. Restore the matching key and session together if you need to recover that sign-in. To return to v1, stop all connectors, move the connector's config directory aside, disable the flag, and sign in to a fresh profile. A reset through the connector does not delete the OS key.
 
 A credential write that fails before replacement leaves the previous file intact. A refresh started before a reset cannot replace the new session. If a hard kill leaves a credential lock behind, stop all connector processes before removing the sibling `.lock` directory named in the error. Do not share this profile with an older build that does not enforce account or reset boundaries.
 
