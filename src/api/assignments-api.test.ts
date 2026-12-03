@@ -11,6 +11,8 @@ import { requireAssignmentsTokenAsync } from '../utils/auth-guards.js';
 import { ok, err } from '../types/result.js';
 import { ErrorCode, createError } from '../types/errors.js';
 import { invalidateAccessToken } from '../auth/token-extractor.js';
+import { KeyStoreError } from '../auth/key-store.js';
+import { SessionChangedError } from '../auth/session-store.js';
 import { listMyAssignments, getAssignment, actOnSubmission } from './assignments-api.js';
 
 vi.mock('../utils/http.js', () => ({ httpRequest: vi.fn() }));
@@ -323,6 +325,45 @@ describe('Assignments regression cases', () => {
       .mockResolvedValueOnce(err(createError(ErrorCode.AUTH_EXPIRED, 'HTTP 401')));
     expect(await actOnSubmission('submit', 'c1', 'a1', 's1')).toMatchObject({ ok: false, error: { code: ErrorCode.API_ERROR, retryable: false } });
     expect(invalidateAccessToken).toHaveBeenCalledWith('fake-token');
+  });
+
+  it.each([
+    ['submit', 'submitted'],
+    ['unsubmit', 'working'],
+  ] as const)('preserves accepted %s when a verification 401 cannot invalidate the token', async (action, status) => {
+    mockHttp.mockResolvedValueOnce(httpOk({ id: 's1', status }))
+      .mockResolvedValueOnce(err(createError(ErrorCode.AUTH_EXPIRED, 'HTTP 401')));
+    const privateDetail = 'private key store diagnostic';
+    vi.mocked(invalidateAccessToken).mockRejectedValueOnce(new KeyStoreError('KEYRING_UNAVAILABLE', privateDetail));
+
+    const result = await actOnSubmission(action, 'c1', 'a1', 's1');
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: ErrorCode.API_ERROR,
+        retryable: false,
+        suggestions: ['Read the assignment to check the current submission state; do not automatically repeat the action'],
+      },
+    });
+    if (result.ok) throw new Error('expected an unconfirmed submission');
+    expect(result.error.message).toContain(`The ${action} request was accepted, but submission state could not be confirmed as ${status}.`);
+    expect(result.error.message).toContain('The rejected Assignments token could not be removed from the session vault.');
+    expect(JSON.stringify(result.error)).not.toContain(privateDetail);
+    expect(invalidateAccessToken).toHaveBeenCalledWith('fake-token');
+    expect(mockHttp.mock.calls.map(([, options]) => options?.method)).toEqual(['POST', 'GET']);
+  });
+
+  it.each([
+    new SessionChangedError(),
+    new Error('unexpected error'),
+  ])('does not absorb %s while invalidating a rejected verification token', async error => {
+    mockHttp.mockResolvedValueOnce(httpOk({ id: 's1', status: 'submitted' }))
+      .mockResolvedValueOnce(err(createError(ErrorCode.AUTH_EXPIRED, 'HTTP 401')));
+    vi.mocked(invalidateAccessToken).mockRejectedValueOnce(error);
+
+    await expect(actOnSubmission('submit', 'c1', 'a1', 's1')).rejects.toBe(error);
+    expect(mockHttp.mock.calls.map(([, options]) => options?.method)).toEqual(['POST', 'GET']);
   });
 
   it('does not report an HTML view response as success', async () => {

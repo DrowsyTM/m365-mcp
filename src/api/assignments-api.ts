@@ -20,6 +20,7 @@ import { requireAssignmentsTokenAsync } from '../utils/auth-guards.js';
 import { ASSIGNMENTS_API, getAssignmentsHeaders } from '../utils/api-config.js';
 import { ErrorCode, createError } from '../types/errors.js';
 import { invalidateAccessToken } from '../auth/token-extractor.js';
+import { KeyStoreError } from '../auth/key-store.js';
 import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from '../constants.js';
 
 /** IDs are opaque single path segments; reject dot segments and URL delimiters. */
@@ -474,12 +475,20 @@ export async function actOnSubmission(
       ASSIGNMENTS_API.submission(classId, assignmentId, submissionId),
       { method: 'GET', headers: getAssignmentsHeaders(tokenResult.value) },
     );
-    if (!verification.ok) await handleAssignmentsError(verification, tokenResult.value);
     status = verification.ok ? verification.value.data?.status : undefined;
     const expected = action === 'submit' ? 'submitted' : 'working';
     if (!verification.ok || verification.value.data?.id !== submissionId || status !== expected) {
+      let cleanupExplanation = '';
+      if (!verification.ok && verification.error.code === ErrorCode.AUTH_EXPIRED) {
+        try {
+          await invalidateAccessToken(tokenResult.value);
+        } catch (error) {
+          if (!(error instanceof KeyStoreError)) throw error;
+          cleanupExplanation = ' The rejected Assignments token could not be removed from the session vault.';
+        }
+      }
       return err(createError(ErrorCode.API_ERROR,
-        `The ${action} request was accepted, but submission state could not be confirmed as ${expected}. Check the submission before repeating the action.`,
+        `The ${action} request was accepted, but submission state could not be confirmed as ${expected}. Check the submission before repeating the action.${cleanupExplanation}`,
         { retryable: false, suggestions: ['Read the assignment to check the current submission state; do not automatically repeat the action'] }));
     }
   } else if (response.value.status !== 204 && (typeof status !== 'string' || response.value.data?.id !== submissionId)) {
