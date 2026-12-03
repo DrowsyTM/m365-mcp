@@ -25,6 +25,7 @@ import {
   withCurrentSession,
   withSessionKeyring,
 } from './auth/session-store.js';
+import { KeyStoreError } from './auth/key-store.js';
 import { getUserProfile } from './auth/token-extractor.js';
 import { getAuthCapabilities } from './tools/auth-tools.js';
 import { refreshTokensViaBrowser } from './auth/token-refresh.js';
@@ -230,7 +231,7 @@ export class TeamsServer {
         if (!call.success) return this.formatError(call.error);
         const isAuthTool = Object.hasOwn(TeamsServer.AUTH_TOOL_NAMES, name);
         const execute = async (identity: string | null) => {
-          const result = await call.invoke();
+          const result = await call.invoke(signal);
           const readOnly = isReadOnlyToolCall(name, args);
           if (result.success) {
             if (readOnly) assertSessionCurrent();
@@ -248,7 +249,7 @@ export class TeamsServer {
             // Never replay an invocation that did not initiate under a known account.
             if (identity === null) return this.sessionChanged();
             log.info('auto-login', 'Re-authentication succeeded, retrying tool...');
-            const retry = await invokeTool(name, args);
+            const retry = await invokeTool(name, args, signal);
             if (retry.success) {
               if (readOnly) assertSessionCurrent();
               return this.formatSuccess(retry.data);
@@ -273,7 +274,7 @@ export class TeamsServer {
         return this.formatError(createError(
           ErrorCode.UNKNOWN,
           message,
-          { retryable: false }
+          { retryable: false, suggestions: error instanceof KeyStoreError ? [] : undefined }
         ));
       }
     });

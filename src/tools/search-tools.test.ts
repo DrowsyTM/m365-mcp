@@ -1,37 +1,19 @@
-/**
- * Unit tests for search tools.
- *
- * Tests the schema validation and since-to-startTime conversion logic.
- *
- * Note: Schemas are defined locally to avoid circular import issues through
- * the tool registry. A sync test validates these match the actual exports.
- */
+import { describe, it, expect, vi } from 'vitest';
+import { getThreadMessages, getConsumptionHorizon, waitForReply } from '../api/chatsvc-api.js';
+import { DEFAULT_THREAD_LIMIT, MAX_THREAD_LIMIT } from '../constants.js';
+import { ErrorCode } from '../types/errors.js';
+import { ok } from '../types/result.js';
+import { GetThreadInputSchema, GetActivityInputSchema, invokeTool, prepareToolCall } from './index.js';
 
-import { describe, it, expect } from 'vitest';
-import { z } from 'zod';
-import {
-  DEFAULT_THREAD_LIMIT,
-  MAX_THREAD_LIMIT,
-} from '../constants.js';
+vi.mock(import('../api/chatsvc-api.js'), async importOriginal => ({
+  ...await importOriginal(),
+  getThreadMessages: vi.fn(),
+  getConsumptionHorizon: vi.fn(),
+  waitForReply: vi.fn(),
+}));
 
-// Local schema definitions to avoid circular imports through registry
-// These MUST match the actual schemas in search-tools.ts and message-tools.ts
-const GetThreadInputSchema = z.object({
-  conversationId: z.string().min(1, 'Conversation ID cannot be empty').optional(),
-  fromUrl: z.string().min(1).optional(),
-  threadRootId: z.string().optional(),
-  limit: z.number().min(1).max(MAX_THREAD_LIMIT).optional().default(DEFAULT_THREAD_LIMIT),
-  markRead: z.boolean().optional().default(false),
-  order: z.enum(['asc', 'desc']).optional().default('desc'),
-  since: z.string().optional(),
-}).refine(d => d.conversationId || d.fromUrl, {
-  message: 'Provide either conversationId or fromUrl',
-});
-
-const GetActivityInputSchema = z.object({
-  limit: z.number().min(1).max(200).optional(),
-  syncState: z.string().optional(),
-});
+const conversationId = '19:abc@thread.tacv2';
+const fromUrl = 'https://teams.microsoft.com/l/message/19%3Aabc%40thread.tacv2/170?parentMessageId=160';
 
 describe('GetThreadInputSchema', () => {
   it('accepts conversationId without optional params', () => {
@@ -42,7 +24,7 @@ describe('GetThreadInputSchema', () => {
     expect(result.limit).toBe(DEFAULT_THREAD_LIMIT);
     expect(result.order).toBe('desc');
     expect(result.markRead).toBe(false);
-    expect(result.since).toBeUndefined();
+    expect(result.startTime).toBeUndefined();
   });
 
   it('accepts since parameter as ISO string', () => {
@@ -50,7 +32,7 @@ describe('GetThreadInputSchema', () => {
       conversationId: '19:abc@thread.tacv2',
       since: '2026-02-26T00:00:00Z',
     });
-    expect(result.since).toBe('2026-02-26T00:00:00Z');
+    expect(result.startTime).toBe(Date.UTC(2026, 1, 26));
   });
 
   it('accepts all optional parameters', () => {
@@ -64,7 +46,7 @@ describe('GetThreadInputSchema', () => {
     expect(result.limit).toBe(10);
     expect(result.markRead).toBe(true);
     expect(result.order).toBe('asc');
-    expect(result.since).toBe('2026-02-25T12:00:00Z');
+    expect(result.startTime).toBe(Date.UTC(2026, 1, 25, 12));
   });
 
   it('rejects empty conversationId', () => {
@@ -72,11 +54,7 @@ describe('GetThreadInputSchema', () => {
   });
 
   it('accepts fromUrl instead of conversationId', () => {
-    const result = GetThreadInputSchema.parse({
-      fromUrl: 'https://teams.microsoft.com/l/message/19%3Aabc%40thread.tacv2/170',
-    });
-    expect(result.fromUrl).toContain('/l/message/');
-    expect(result.conversationId).toBeUndefined();
+    expect(GetThreadInputSchema.parse({ fromUrl })).toMatchObject({ conversationId, threadRootId: '160' });
   });
 
   it('rejects when neither conversationId nor fromUrl is provided', () => {
@@ -114,67 +92,48 @@ describe('GetThreadInputSchema', () => {
   });
 });
 
-describe('since to startTime conversion', () => {
-  it('converts ISO string to numeric timestamp correctly', () => {
-    const isoString = '2026-02-26T00:00:00Z';
-    const expectedTimestamp = new Date(isoString).getTime();
-
-    // This mirrors the logic in handleGetThread
-    const startTime = new Date(isoString).getTime();
-
-    expect(startTime).toBe(expectedTimestamp);
-    expect(typeof startTime).toBe('number');
-    expect(startTime).toBeGreaterThan(0);
+describe('thread tool preparation', () => {
+  it.each([
+    ['teams_get_thread', { conversationId, fromUrl: 'not a Teams link' }, 'fromUrl'],
+    ['teams_get_thread', { conversationId, since: 'not a date', cursor: 'older' }, 'since'],
+    ['teams_wait_for_reply', { conversationId, fromUrl: 'not a Teams link' }, 'fromUrl'],
+  ] as const)('rejects semantic invalid input for %s during preparation', (name, args, field) => {
+    expect(prepareToolCall(name, args)).toMatchObject({
+      success: false,
+      error: { code: ErrorCode.INVALID_INPUT, message: expect.stringContaining(field) },
+    });
   });
 
-  it('handles undefined since gracefully', () => {
-    const since = undefined;
-    const startTime = since ? new Date(since).getTime() : undefined;
+  it.each([
+    { options: { since: '1970-01-01T00:00:00Z', threadRootId: 'explicit' }, startTime: 0, replyToMessageId: 'explicit' },
+    { options: { since: 'Fri, 02 Jan 1970 00:00:00 GMT' }, startTime: 86_400_000, replyToMessageId: '160' },
+    { options: { since: '' }, startTime: undefined, replyToMessageId: '160' },
+    { options: {}, startTime: undefined, replyToMessageId: '160' },
+  ])('uses normalized thread inputs with optional timestamp and explicit root: $options', async ({ options, startTime, replyToMessageId }) => {
+    vi.mocked(getThreadMessages).mockResolvedValueOnce(ok({ conversationId, messages: [], olderCursor: 'next' }));
+    vi.mocked(getConsumptionHorizon).mockResolvedValueOnce(ok({ conversationId, consumptionHorizons: [] }));
 
-    expect(startTime).toBeUndefined();
+    const result = await invokeTool('teams_get_thread', { conversationId: 'ignored', fromUrl, ...options });
+
+    expect(getThreadMessages).toHaveBeenLastCalledWith(conversationId, expect.objectContaining({ startTime, replyToMessageId }));
+    expect(result).toMatchObject({
+      success: true,
+      data: { conversationId, messages: [], messageCount: 0, unreadCount: 0, olderCursor: 'next' },
+    });
   });
 
-  it('handles various ISO formats', () => {
-    const formats = [
-      '2026-02-26T00:00:00Z',
-      '2026-02-26T00:00:00.000Z',
-      '2026-02-26T12:30:45.123Z',
-    ];
+  it('waits for replies in the conversation from the deep link', async () => {
+    vi.mocked(waitForReply).mockResolvedValueOnce(ok({
+      timedOut: true, after: '170', nextAfter: '180', newMessages: [], polls: 1, waitedSeconds: 1,
+    }));
 
-    for (const format of formats) {
-      const startTime = new Date(format).getTime();
-      expect(typeof startTime).toBe('number');
-      expect(startTime).toBeGreaterThan(0);
-    }
-  });
+    const result = await invokeTool('teams_wait_for_reply', { conversationId: 'ignored', fromUrl, after: '170' });
 
-  it('detects invalid date strings that produce NaN', () => {
-    const invalidDates = [
-      'yesterday',
-      'not-a-date',
-      'last week',
-      '26-02-2026', // wrong order (DD-MM-YYYY)
-      '',
-    ];
-
-    for (const invalid of invalidDates) {
-      const startTime = new Date(invalid).getTime();
-      expect(isNaN(startTime)).toBe(true);
-    }
-  });
-
-  it('handles timezone variations', () => {
-    const formats = [
-      '2026-02-26T00:00:00Z',
-      '2026-02-26T00:00:00+00:00',
-      '2026-02-26T05:30:00+05:30',
-    ];
-
-    for (const format of formats) {
-      const startTime = new Date(format).getTime();
-      expect(typeof startTime).toBe('number');
-      expect(isNaN(startTime)).toBe(false);
-    }
+    expect(waitForReply).toHaveBeenLastCalledWith(conversationId, expect.objectContaining({ after: '170' }));
+    expect(result).toMatchObject({
+      success: true,
+      data: { conversationId, timedOut: true, after: '170', nextAfter: '180', count: 0 },
+    });
   });
 });
 
@@ -222,46 +181,5 @@ describe('GetActivityInputSchema', () => {
     // Max boundary
     const maxResult = GetActivityInputSchema.parse({ limit: 200 });
     expect(maxResult.limit).toBe(200);
-  });
-});
-
-describe('schema sync validation', () => {
-  // These tests ensure the local test schemas stay in sync with actual schemas
-  // by testing the same inputs produce the same outputs
-
-  it('GetThreadInputSchema matches actual schema behavior', () => {
-    // Test a complex input that exercises all fields
-    const input = {
-      conversationId: '19:test@thread.tacv2',
-      limit: 25,
-      markRead: true,
-      order: 'asc' as const,
-      since: '2026-01-01T00:00:00Z',
-    };
-
-    const result = GetThreadInputSchema.parse(input);
-
-    // Verify the parsed result matches expected shape
-    expect(result).toEqual({
-      conversationId: '19:test@thread.tacv2',
-      limit: 25,
-      markRead: true,
-      order: 'asc',
-      since: '2026-01-01T00:00:00Z',
-    });
-  });
-
-  it('GetActivityInputSchema matches actual schema behavior', () => {
-    const input = {
-      limit: 75,
-      syncState: 'test-token-123',
-    };
-
-    const result = GetActivityInputSchema.parse(input);
-
-    expect(result).toEqual({
-      limit: 75,
-      syncState: 'test-token-123',
-    });
   });
 });

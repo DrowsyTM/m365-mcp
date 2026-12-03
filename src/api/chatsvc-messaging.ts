@@ -12,6 +12,7 @@ import { type Result, ok, err } from '../types/result.js';
 import { getUserDisplayName } from '../auth/token-extractor.js';
 import { requireMessageAuth, requireMessageAuthWithConfig, getTeamsBaseUrl, getTenantId } from '../utils/auth-guards.js';
 import { stripHtml, extractLinks, buildMessageLink, buildOneOnOneConversationId, extractObjectId, markdownToTeamsHtml, hasMarkdownFormatting, escapeHtmlChars, sanitizeLinkUrl, parseReactions, type ExtractedLink, type Reaction, type ReactionSummary } from '../utils/parsers.js';
+import { parseNumericMessageId } from '../utils/parsers-identifiers.js';
 import { resolveNames } from './profile-api.js';
 import { SELF_CHAT_ID, MRI_ORGID_PREFIX, DEFAULT_WAIT_SECONDS, DEFAULT_WAIT_INTERVAL_SECONDS, MAX_WAIT_SECONDS } from '../constants.js';
 import { formatHumanReadableDate } from './chatsvc-common.js';
@@ -1435,12 +1436,6 @@ export function clampWaitParams(
   return { maxWait, interval };
 }
 
-/** Parses a numeric Teams message ID, or null if it is not a positive integer string. */
-function parseMessageId(id: string): number | null {
-  const n = Number(id);
-  return Number.isFinite(n) ? n : null;
-}
-
 /**
  * Selects the messages strictly newer than `afterId`, oldest first. Excludes the
  * caller's own messages unless `includeSelf` is set; ignores non-numeric IDs.
@@ -1453,12 +1448,12 @@ export function selectNewMessages<T extends { id: string; isFromMe?: boolean }>(
 ): T[] {
   return messages
     .filter(m => {
-      const id = parseMessageId(m.id);
+      const id = parseNumericMessageId(m.id);
       if (id === null || id <= afterId) return false;
       if (!includeSelf && m.isFromMe) return false;
       return true;
     })
-    .sort((a, b) => (parseMessageId(a.id) ?? 0) - (parseMessageId(b.id) ?? 0));
+    .sort((a, b) => (parseNumericMessageId(a.id) ?? 0) - (parseNumericMessageId(b.id) ?? 0));
 }
 
 /**
@@ -1473,7 +1468,7 @@ export function resolveWaitBaseline(
   let ownMax = 0;
   let anyMax = 0;
   for (const m of messages) {
-    const id = parseMessageId(m.id);
+    const id = parseNumericMessageId(m.id);
     if (id === null) continue;
     anyMax = Math.max(anyMax, id);
     if (m.isFromMe) ownMax = Math.max(ownMax, id);
@@ -1507,7 +1502,7 @@ export async function waitForReply(
   // to the caller's own last message (fetched once).
   let afterId: number;
   if (after !== undefined) {
-    const parsed = parseMessageId(after);
+    const parsed = parseNumericMessageId(after);
     if (parsed === null) {
       return err(createError(
         ErrorCode.INVALID_INPUT,

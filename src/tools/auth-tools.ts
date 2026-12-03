@@ -117,8 +117,10 @@ async function finishLogin(message: string, tokenStatus?: ReturnType<typeof getS
 
 async function handleLogin(
   input: z.infer<typeof LoginInputSchema>,
+  signal?: AbortSignal,
 ): Promise<ToolResult> {
   // A fresh login may have changed what the account can access (e.g. new consent)
+  signal?.throwIfAborted();
   resetAssignmentsAvailability();
 
   const deadline = Date.now() + LOGIN_TIMEOUT_MS;
@@ -137,6 +139,7 @@ async function handleLogin(
 
   if (hasSessionState()) {
     const refreshed = await refreshTokensViaHttp();
+    signal?.throwIfAborted();
     if (!refreshed.ok) log.info('login', `Saved-session refresh failed (${refreshed.error.code}). Trying browser SSO.`);
     if (refreshed.ok && getSubstrateTokenStatus().hasToken) {
       return finishLogin('Saved Teams session refreshed.', undefined, false);
@@ -155,6 +158,7 @@ async function handleLogin(
     );
   } catch (error) {
     await closeBrowser(headless);
+    signal?.throwIfAborted();
     if (error instanceof SessionChangedError || error instanceof KeyStoreError) throw error;
     log.warn('login:headless', `Headless SSO failed, falling back to visible browser: ${error instanceof Error ? error.message : String(error)}`);
     return loginInVisibleBrowser(deadline, error instanceof StaleTeamsSession);
@@ -202,15 +206,15 @@ async function handleStatus(): Promise<ToolResult> {
 export const loginTool: RegisteredTool<typeof LoginInputSchema> = {
   definition: loginToolDefinition,
   schema: LoginInputSchema,
-  handler: input => withSessionTransaction(() => withSessionKeyring(
-    () => handleLogin(input), input.forceNew ? 'reset' : 'login',
+  handler: (input, signal) => withSessionTransaction(() => withSessionKeyring(
+    () => handleLogin(input, signal), input.forceNew ? 'reset' : 'login', signal,
   )),
 };
 
 export const statusTool: RegisteredTool<z.ZodObject<Record<string, never>>> = {
   definition: statusToolDefinition,
   schema: z.object({}),
-  handler: () => withSessionKeyring(handleStatus),
+  handler: (_input, signal) => withSessionKeyring(handleStatus, 'read', signal),
 };
 
 /** All auth-related tools. */

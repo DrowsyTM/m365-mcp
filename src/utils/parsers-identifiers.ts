@@ -149,6 +149,12 @@ function safeDecode(component: string): string {
 // Message Timestamps
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** Parse a message ID for comparisons in a reply poll. Preserve the poller's numeric input format. */
+export function parseNumericMessageId(id: string): number | null {
+  const value = Number(id);
+  return Number.isFinite(value) ? value : null;
+}
+
 /**
  * Extracts a timestamp-based message ID from various sources.
  * Teams uses epoch milliseconds as message IDs in URLs.

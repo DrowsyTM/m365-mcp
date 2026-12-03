@@ -11,7 +11,6 @@ import { getEmail } from '../api/graph-mail-api.js';
 import { getThreadMessages, getConsumptionHorizon, markAsRead } from '../api/chatsvc-api.js';
 import { assertSessionCurrent, SessionChangedError } from '../auth/session-store.js';
 import { parseTeamsMessageUrl } from '../utils/parsers.js';
-import { ErrorCode, createError } from '../types/errors.js';
 import {
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_SIZE,
@@ -42,8 +41,35 @@ export const GetThreadInputSchema = z.object({
   order: z.enum(['asc', 'desc']).optional().default('desc'),
   since: z.string().optional(),
   cursor: z.string().min(1).optional(),
-}).refine(d => d.conversationId || d.fromUrl, {
-  message: 'Provide either conversationId or fromUrl',
+}).transform(({ conversationId: explicitConversationId, fromUrl, threadRootId, since, ...options }, ctx) => {
+  const link = fromUrl ? parseTeamsMessageUrl(fromUrl) : undefined;
+  if (fromUrl && !link) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['fromUrl'],
+      message: `Could not parse a Teams message deep link from fromUrl: "${fromUrl}". Expected a "/l/message/..." link.`,
+    });
+    return z.NEVER;
+  }
+
+  const conversationId = link?.conversationId ?? explicitConversationId;
+  if (!conversationId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide either conversationId or fromUrl' });
+    return z.NEVER;
+  }
+
+  const startTime = since ? new Date(since).getTime() : undefined;
+  if (Number.isNaN(startTime)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['since'],
+      message: `Invalid 'since' timestamp: "${since}". Expected ISO 8601 format (e.g., "2026-02-26T00:00:00Z").`,
+    });
+    return z.NEVER;
+  }
+
+  // Channel reply links carry the root as parentMessageId.
+  return { ...options, conversationId, threadRootId: threadRootId ?? link?.threadRootId, startTime };
 });
 
 export const FindChannelInputSchema = z.object({
@@ -233,47 +259,7 @@ async function handleSearch(
 async function handleGetThread(
   input: z.infer<typeof GetThreadInputSchema>
 ): Promise<ToolResult> {
-  // Resolve conversation and thread root from a deep link when fromUrl is given.
-  let conversationId = input.conversationId;
-  let threadRootId = input.threadRootId;
-  if (input.fromUrl) {
-    const parsed = parseTeamsMessageUrl(input.fromUrl);
-    if (!parsed) {
-      return {
-        success: false,
-        error: createError(
-          ErrorCode.INVALID_INPUT,
-          `Could not parse a Teams message deep link from fromUrl: "${input.fromUrl}". Expected a "/l/message/..." link.`
-        ),
-      };
-    }
-    conversationId = parsed.conversationId;
-    // A link into a channel thread reply carries the thread root as parentMessageId.
-    threadRootId = threadRootId ?? parsed.threadRootId;
-  }
-
-  if (!conversationId) {
-    return {
-      success: false,
-      error: createError(ErrorCode.INVALID_INPUT, 'Provide either conversationId or fromUrl.'),
-    };
-  }
-
-  // Validate since parameter if provided
-  let startTime: number | undefined;
-  if (input.since) {
-    const parsed = new Date(input.since).getTime();
-    if (isNaN(parsed)) {
-      return {
-        success: false,
-        error: createError(
-          ErrorCode.INVALID_INPUT,
-          `Invalid 'since' timestamp: "${input.since}". Expected ISO 8601 format (e.g., "2026-02-26T00:00:00Z").`
-        ),
-      };
-    }
-    startTime = parsed;
-  }
+  const { conversationId, threadRootId, startTime } = input;
 
   const result = await getThreadMessages(conversationId, { 
     limit: input.limit,

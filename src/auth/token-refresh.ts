@@ -22,6 +22,7 @@ import { ErrorCode, createError } from '../types/errors.js';
 import { type Result, ok, err } from '../types/result.js';
 import { extractSubstrateToken } from './token-extractor.js';
 import { readSessionSnapshot, withSessionTransaction, SessionChangedError, type SessionSnapshot } from './session-store.js';
+import { KeyStoreError } from './key-store.js';
 import { refreshTokensViaHttp, type OnDemandResource } from './token-refresh-http.js';
 import { createBrowserContext, closeBrowser } from '../browser/context.js';
 import { ensureAuthenticated } from '../browser/auth.js';
@@ -130,7 +131,7 @@ async function refreshViaHeadlessBrowser(): Promise<Result<void>> {
     if (manager) {
       await closeBrowser(manager).catch(() => {});
     }
-    if (error instanceof SessionChangedError) throw error;
+    if (error instanceof SessionChangedError || error instanceof KeyStoreError) throw error;
     const message = error instanceof Error ? error.message : 'Unknown error';
     return err(createError(
       ErrorCode.UNKNOWN,

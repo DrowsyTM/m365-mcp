@@ -13,7 +13,7 @@ import { ErrorCode, createError } from '../types/errors.js';
 interface RegistryEntry {
   definition: Tool;
   schema: z.ZodTypeAny;
-  handler: (input: z.output<z.ZodTypeAny>) => Promise<ToolResult>;
+  handler: (input: z.output<z.ZodTypeAny>, signal?: AbortSignal) => Promise<ToolResult>;
 }
 
 import { sectionTools } from './section-tools.js';
@@ -154,7 +154,7 @@ export function getTool(name: string): RegistryEntry | undefined {
 export function prepareToolCall(
   name: string,
   args: unknown,
-): Extract<ToolResult, { success: false }> | { success: true; invoke: () => Promise<ToolResult> } {
+): Extract<ToolResult, { success: false }> | { success: true; invoke: (signal?: AbortSignal) => Promise<ToolResult> } {
   const tool = getTool(name);
   
   if (!tool) {
@@ -181,12 +181,12 @@ export function prepareToolCall(
     return readOnlyError(`${name} cannot be called with ${flag}: true in read-only mode.`);
   }
 
-  return { success: true, invoke: () => tool.handler(parseResult.data) };
+  return { success: true, invoke: signal => tool.handler(parseResult.data, signal) };
 }
 
-export async function invokeTool(name: string, args: unknown): Promise<ToolResult> {
+export async function invokeTool(name: string, args: unknown, signal?: AbortSignal): Promise<ToolResult> {
   const call = prepareToolCall(name, args);
-  return call.success ? call.invoke() : call;
+  return call.success ? call.invoke(signal) : call;
 }
 
 /**

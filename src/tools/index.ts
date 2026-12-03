@@ -49,7 +49,7 @@ export interface RegisteredTool<TInput extends z.ZodType = z.ZodType> {
   /** Zod schema for input validation. */
   schema: TInput;
   /** Handler function. */
-  handler: (input: z.infer<TInput>) => Promise<ToolResult>;
+  handler: (input: z.infer<TInput>, signal?: AbortSignal) => Promise<ToolResult>;
 }
 
 // Re-export tool registrations

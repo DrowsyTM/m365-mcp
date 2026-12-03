@@ -28,7 +28,7 @@ import {
 } from '../api/chatsvc-api.js';
 import { getFavorites, addFavorite, removeFavorite, getCustomEmojis } from '../api/csa-api.js';
 import { parseTeamsMessageUrl } from '../utils/parsers.js';
-import { ErrorCode, createError } from '../types/errors.js';
+import { parseNumericMessageId } from '../utils/parsers-identifiers.js';
 import {
   SELF_CHAT_ID,
   MAX_THREAD_LIMIT,
@@ -138,8 +138,33 @@ export const WaitForReplyInputSchema = z.object({
   maxWaitSeconds: z.number().min(1).max(MAX_WAIT_SECONDS).optional(),
   intervalSeconds: z.number().min(1).optional(),
   includeSelf: z.boolean().optional().default(false),
-}).refine(d => d.conversationId || d.fromUrl, {
-  message: 'Provide either conversationId or fromUrl',
+}).transform(({ conversationId: explicitConversationId, fromUrl, ...options }, ctx) => {
+  const link = fromUrl ? parseTeamsMessageUrl(fromUrl) : undefined;
+  if (fromUrl && !link) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['fromUrl'],
+      message: `Could not parse a Teams message deep link from fromUrl: "${fromUrl}".`,
+    });
+    return z.NEVER;
+  }
+
+  const conversationId = link?.conversationId ?? explicitConversationId;
+  if (!conversationId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide either conversationId or fromUrl' });
+    return z.NEVER;
+  }
+
+  if (options.after !== undefined && parseNumericMessageId(options.after) === null) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['after'],
+      message: 'Use a numeric Teams message ID from teams_get_thread.',
+    });
+    return z.NEVER;
+  }
+
+  return { ...options, conversationId };
 });
 
 export const GetNewMessagesInputSchema = z.object({
@@ -1115,27 +1140,7 @@ async function handleListChats(
 async function handleWaitForReply(
   input: z.infer<typeof WaitForReplyInputSchema>
 ): Promise<ToolResult> {
-  let conversationId = input.conversationId;
-  if (input.fromUrl) {
-    const parsed = parseTeamsMessageUrl(input.fromUrl);
-    if (!parsed) {
-      return {
-        success: false,
-        error: createError(
-          ErrorCode.INVALID_INPUT,
-          `Could not parse a Teams message deep link from fromUrl: "${input.fromUrl}".`
-        ),
-      };
-    }
-    conversationId = parsed.conversationId;
-  }
-
-  if (!conversationId) {
-    return {
-      success: false,
-      error: createError(ErrorCode.INVALID_INPUT, 'Provide either conversationId or fromUrl.'),
-    };
-  }
+  const { conversationId } = input;
 
   const result = await waitForReply(conversationId, {
     after: input.after,

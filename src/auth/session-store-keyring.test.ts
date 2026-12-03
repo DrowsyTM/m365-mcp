@@ -9,14 +9,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decrypt, encrypt } from './crypto.js';
 import type * as SessionStore from './session-store.js';
 
-const { getEncryptionKey } = vi.hoisted(() => ({ getEncryptionKey: vi.fn<(createIfMissing: boolean) => Promise<Buffer | null>>() }));
+const { getEncryptionKey } = vi.hoisted(() => ({ getEncryptionKey: vi.fn<typeof import('./key-store.js').getEncryptionKey>() }));
 vi.mock('./key-store.js', async importOriginal => ({
   ...await importOriginal<typeof import('./key-store.js')>(), getEncryptionKey,
 }));
 
 const { startBrowser } = vi.hoisted(() => ({ startBrowser: vi.fn() }));
+const { authenticateBrowser } = vi.hoisted(() => ({ authenticateBrowser: vi.fn() }));
+vi.mock('../browser/auth.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../browser/auth.js')>(), ensureAuthenticated: authenticateBrowser,
+}));
 vi.mock('../browser/context.js', () => ({
-  createBrowserContext: startBrowser, closeBrowser: vi.fn(),
+  createBrowserContext: startBrowser, closeBrowser: vi.fn(async () => {}),
 }));
 
 const { userHome } = vi.hoisted(() => ({ userHome: vi.fn<() => string>() }));
@@ -51,12 +55,16 @@ beforeEach(async () => {
   vi.stubEnv(flag, undefined);
   vi.resetModules();
   getEncryptionKey.mockReset().mockResolvedValue(key);
+  startBrowser.mockReset().mockRejectedValue(new Error('Unexpected browser launch'));
+  authenticateBrowser.mockReset().mockRejectedValue(new Error('Unexpected browser authentication'));
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Unexpected network request')));
   store = await import('./session-store.js');
   expect(path.dirname(store.CONFIG_DIR)).toBe(profileHome);
 });
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   fs.rmSync(home, { recursive: true, force: true });
 });
 
@@ -67,6 +75,26 @@ function writeFixture(record: unknown) {
   return text;
 }
 const readFile = () => fs.readFileSync(store.SESSION_STATE_PATH, 'utf8');
+
+async function withMcpClient<T>(operation: (client: Client) => Promise<T>): Promise<T> {
+  const server = await (await import('../server.js')).createServer();
+  const client = new Client({ name: 'keyring-test', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    return await operation(client);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
 
 describe('opt-in OS keyring session storage', () => {
   it('does not use the keyring or rewrite a v1 session by default', () => {
@@ -137,7 +165,6 @@ describe('opt-in OS keyring session storage', () => {
   it.each([false, true])('blocks browser sign-in and reset when the keyring is unavailable (forceNew: %s)', async forceNew => {
     const original = forceNew ? writeFixture(encrypt(JSON.stringify(first))) : undefined;
     vi.stubEnv(flag, 'true');
-    startBrowser.mockReset().mockRejectedValue(new Error('Unexpected browser launch'));
     const { KeyStoreError } = await import('./key-store.js');
     getEncryptionKey.mockRejectedValue(new KeyStoreError('KEYRING_UNAVAILABLE'));
     const { loginTool } = await import('../tools/auth-tools.js');
@@ -145,6 +172,93 @@ describe('opt-in OS keyring session storage', () => {
     expect(startBrowser).not.toHaveBeenCalled();
     if (original) expect(readFile()).toBe(original);
     else expect(fs.existsSync(store.SESSION_STATE_PATH)).toBe(false);
+  });
+
+  it.each([false, true])('checks that an empty vault slot is writable before sign-in or reset (%s)', async forceNew => {
+    const original = forceNew ? writeFixture(encrypt(JSON.stringify(first))) : undefined;
+    const marker = path.join(store.CONFIG_DIR, 'browser-profile', 'fixture');
+    if (forceNew) {
+      fs.mkdirSync(path.dirname(marker));
+      fs.writeFileSync(marker, 'existing profile');
+    }
+    vi.stubEnv(flag, 'true');
+    const { KeyStoreError } = await import('./key-store.js');
+    getEncryptionKey.mockImplementation(async create => {
+      if (create) throw new KeyStoreError('KEYRING_UNAVAILABLE');
+      return null;
+    });
+    const { loginTool } = await import('../tools/auth-tools.js');
+    await expect(loginTool.handler({ forceNew })).rejects.toThrow(/OS keyring is unavailable/i);
+    expect(startBrowser).not.toHaveBeenCalled();
+    if (original) {
+      expect(readFile()).toBe(original);
+      expect(fs.readFileSync(marker, 'utf8')).toBe('existing profile');
+    } else {
+      expect(fs.existsSync(store.SESSION_STATE_PATH)).toBe(false);
+    }
+  });
+
+  it.each([false, true])('preserves the profile after MCP cancels during keyring preflight (forceNew: %s)', async forceNew => {
+    const original = writeFixture(encrypt(JSON.stringify(first)));
+    const marker = path.join(store.CONFIG_DIR, 'browser-profile', 'fixture');
+    fs.mkdirSync(path.dirname(marker));
+    fs.writeFileSync(marker, 'existing profile');
+    vi.stubEnv(flag, 'true');
+    const entered = deferred<void>();
+    const vault = deferred<Buffer>();
+    getEncryptionKey.mockImplementationOnce(() => { entered.resolve(); return vault.promise; });
+    await withMcpClient(async client => {
+      const controller = new AbortController();
+      const login = client.callTool({ name: 'm365_login', arguments: { forceNew } }, undefined, { signal: controller.signal });
+      try {
+        await entered.promise;
+        controller.abort();
+        await expect(login).rejects.toThrow(/AbortError/);
+      } finally {
+        vault.resolve(key);
+      }
+      // Drain the request after its cancellation notification and the vault response.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(startBrowser).not.toHaveBeenCalled();
+      expect(readFile()).toBe(original);
+      expect(fs.readFileSync(marker, 'utf8')).toBe('existing profile');
+    });
+  });
+
+  it('does not retry automatic SSO after credentials could not be saved to the vault', async () => {
+    const original = writeFixture(workPayload());
+    vi.stubEnv(flag, 'true');
+    const { KeyStoreError } = await import('./key-store.js');
+    startBrowser.mockResolvedValue({ context: {}, page: {} });
+    authenticateBrowser.mockRejectedValue(new KeyStoreError('KEYRING_UNAVAILABLE'));
+    await withMcpClient(async client => {
+      const result = await client.callTool({ name: 'teams_search', arguments: { query: 'synthetic' } });
+      expect(result).toMatchObject({ isError: true, content: [{
+        text: expect.stringMatching(/The OS keyring is unavailable[\s\S]*"retryable": false,\s*"suggestions": \[\]/),
+      }] });
+      expect(startBrowser).toHaveBeenCalledOnce();
+      expect(readFile()).toBe(original);
+    });
+  });
+
+  it.each([
+    ['teams_get_thread', { fromUrl: 'invalid-link' }],
+    ['teams_get_thread', { conversationId: '19:test@thread.v2', since: 'not-a-date' }],
+    ['teams_wait_for_reply', { fromUrl: 'invalid-link' }],
+    ['teams_wait_for_reply', { conversationId: '19:test@thread.v2', after: 'not-a-message-id' }],
+    ['teams_wait_for_reply', { conversationId: '19:test@thread.v2', after: 'Infinity' }],
+  ] as const)('rejects malformed %s input without accessing the vault', async (name, args) => {
+    const original = writeFixture(encrypt(JSON.stringify(first)));
+    vi.stubEnv(flag, 'true');
+    getEncryptionKey.mockRejectedValue(new Error('Unexpected vault access'));
+    await withMcpClient(async client => {
+      const result = await client.callTool({ name, arguments: args });
+      expect(result).toMatchObject({ isError: true, content: [{
+        text: expect.stringContaining('"errorCode": "INVALID_INPUT"'),
+      }] });
+      expect(getEncryptionKey).not.toHaveBeenCalled();
+      expect(readFile()).toBe(original);
+    });
   });
 
   it.each([false, true])('reads deployed v2 without rewriting it, then writes wrapped v2 (wrapped: %s)', async wrapped => {
@@ -162,7 +276,7 @@ describe('opt-in OS keyring session storage', () => {
       expect(JSON.parse(readFile())).toMatchObject({ generation: snapshot.generation, state: { version: 2 } });
       expect(store.readSessionState()).toEqual(first);
     });
-    expect(getEncryptionKey).not.toHaveBeenCalledWith(true);
+    expect(getEncryptionKey).toHaveBeenCalledExactlyOnceWith(false);
   });
 
   it.each(['missing', 'malformed', 'wrong'])('preserves v2 records and the key when the key is %s', async problem => {
@@ -174,7 +288,7 @@ describe('opt-in OS keyring session storage', () => {
     await expect(store.withSessionKeyring(store.readSessionState)).rejects.toThrow(/key/i);
     await expect(store.withSessionKeyring(() => store.writeSessionState(second, 'previous'))).rejects.toThrow(/key/i);
     await expect(store.withSessionKeyring(store.clearAllLocalData, 'reset')).rejects.toThrow(/key/i);
-    expect(getEncryptionKey).not.toHaveBeenCalledWith(true);
+    expect(getEncryptionKey.mock.calls).toEqual([[false], [false], [false]]);
     expect(readFile()).toBe(text);
   });
 
@@ -190,34 +304,41 @@ describe('opt-in OS keyring session storage', () => {
     expect(readFile()).toBe(text);
   });
 
+  it.each(['absent', 'changed'] as const)('does not replace the key established before reset when it is %s at save', async problem => {
+    writeFixture(workPayload());
+    vi.stubEnv(flag, 'true');
+    await store.withSessionTransaction(() => store.withSessionKeyring(async () => {
+      store.clearAllLocalData();
+      const tombstone = readFile();
+      const { revision } = store.readSessionSnapshot();
+      const installed = problem === 'absent' ? null : Buffer.alloc(32, 2);
+      getEncryptionKey.mockImplementation(async create => create ? Buffer.alloc(32, 3) : installed);
+      await expect((async () => {
+        await store.prepareSessionWrite(revision);
+        store.writeSessionState(second, revision);
+      })()).rejects.toMatchObject({
+        code: problem === 'absent' ? 'KEYRING_KEY_ABSENT' : 'KEYRING_KEY_INVALID',
+      });
+      expect(readFile()).toBe(tombstone);
+    }, 'reset'));
+  });
+
   it.each(['replace', 'clear'])('does not migrate over a concurrent %s that won the lock', async operation => {
-    const initial = encrypt(JSON.stringify(first));
-    writeFixture({ revision: 'previous', state: initial });
+    const original = writeFixture({ revision: 'previous', state: encrypt(JSON.stringify(first)) });
     vi.stubEnv(flag, 'true');
     const winner = { revision: 'winner', state: operation === 'clear' ? null : encrypt(JSON.stringify(second)) };
-    const acquire = lockfile.lock;
-    vi.spyOn(lockfile, 'lock').mockImplementationOnce((...args) => {
+    const { KeyStoreError } = await import('./key-store.js');
+    getEncryptionKey.mockImplementationOnce(async () => {
       writeFixture(winner);
-      return acquire(...args);
+      throw new KeyStoreError('KEYRING_SESSION_CHANGED');
     });
     await expect(store.withSessionKeyring(store.readSessionSnapshot)).rejects.toThrow(/session changed/i);
     expect(JSON.parse(readFile())).toEqual(winner);
-    expect(getEncryptionKey).not.toHaveBeenCalled();
-  });
-
-  it('does not initialize a shared key while another profile holds the user-wide lock', async () => {
-    const text = writeFixture(encrypt(JSON.stringify(first)));
-    vi.stubEnv(flag, 'true');
-    const lockPath = path.join(home, '.teams-mcp-keyring.lock');
-    fs.mkdirSync(lockPath);
-    try {
-      await expect(store.withSessionKeyring(store.readSessionSnapshot)).rejects.toThrow('Credential files are locked');
-      expect(readFile()).toBe(text);
-      expect(getEncryptionKey).not.toHaveBeenCalled();
-    } finally {
-      fs.rmdirSync(lockPath);
-    }
-    expect(await store.withSessionKeyring(store.readSessionState)).toEqual(first);
+    expect(getEncryptionKey).toHaveBeenCalledExactlyOnceWith({
+      lockTarget: path.join(home, '.teams-mcp-keyring'),
+      sessionPath: store.SESSION_STATE_PATH,
+      expectedDigest: createHash('sha256').update(original).digest('hex'),
+    });
   });
 
   it('keeps the v1 session intact when the opted-in store is unavailable', async () => {
@@ -260,11 +381,15 @@ describe('opt-in OS keyring session storage', () => {
     expect(JSON.parse(readFile())).toEqual(winner);
   });
 
-  it('leaves the key slot empty during login preflight and creates a key only to save credentials', async () => {
+  it('initializes the key before sign-in without publishing a session', async () => {
     vi.stubEnv(flag, 'true');
-    getEncryptionKey.mockResolvedValueOnce(null);
     await store.withSessionTransaction(() => store.withSessionKeyring(async () => {
-      expect(getEncryptionKey).toHaveBeenCalledExactlyOnceWith(false);
+      expect(fs.existsSync(store.SESSION_STATE_PATH)).toBe(false);
+      expect(getEncryptionKey).toHaveBeenCalledExactlyOnceWith({
+        lockTarget: path.join(home, '.teams-mcp-keyring'),
+        sessionPath: store.SESSION_STATE_PATH,
+        expectedDigest: 'missing',
+      });
       const { revision } = store.readSessionSnapshot();
       await store.prepareSessionWrite(revision);
       store.writeSessionState(first, revision);
