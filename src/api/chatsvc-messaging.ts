@@ -333,6 +333,15 @@ export async function getMessage(
   conversationId: string,
   messageId: string
 ): Promise<Result<ThreadMessage>> {
+  // Only accept unreserved URL characters and reject dot segments so the ID
+  // remains a single message path segment after URL parsing and normalization.
+  if (!messageId || /[^A-Za-z0-9._~-]/.test(messageId) || messageId === '.' || messageId === '..') {
+    return err(createError(
+      ErrorCode.INVALID_INPUT,
+      'Provide a plain messageId from Teams search, saved messages, or teams_get_thread, not a URL.',
+    ));
+  }
+
   const authResult = requireMessageAuthWithConfig();
   if (!authResult.ok) {
     return authResult;

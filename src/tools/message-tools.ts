@@ -509,7 +509,7 @@ const getMessageToolDefinition: Tool = {
       },
       messageId: {
         type: 'string',
-        description: 'The message ID to fetch (e.g., from search results, saved messages, or teams_get_thread)',
+        description: 'The plain message ID from search results, saved messages, or teams_get_thread. Do not pass a URL or an encoded ID.',
       },
     },
     required: ['conversationId', 'messageId'],
