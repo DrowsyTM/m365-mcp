@@ -244,27 +244,26 @@ export async function searchEmails(
 
   const data = response.value.data;
   const entitySets = Array.isArray(data.EntitySets) ? data.EntitySets : undefined;
-  const { results, total: estimatedTotal, filteredCount, examined, moreAvailable } = parseEmailSearchResults(entitySets);
-
-  const maxResults = options.maxResults ?? size;
-  const limitedResults = results.slice(0, maxResults);
+  const { results, total: estimatedTotal, filteredCount, examined, moreAvailable, firstOmitted } =
+    parseEmailSearchResults(entitySets, { limit: options.maxResults ?? size });
 
   // Substrate's Total is only an estimate and is often too high. When it says
   // there is nothing more, this page has the last match, so the count is exact.
   const isLastPage = moreAvailable === false && (examined > 0 || from === 0);
   const total = isLastPage ? from + examined : estimatedTotal;
+  const hasMore = firstOmitted !== undefined || (examined > 0 && (moreAvailable ??
+    (total !== undefined ? from + examined < total : examined >= size)));
 
   return ok({
-    results: limitedResults,
+    results,
     filteredCount,
     pagination: {
       from,
       size,
-      returned: limitedResults.length,
+      returned: results.length,
       total,
-      hasMore: moreAvailable ?? (total !== undefined
-        ? from + size < total
-        : results.length >= size),
+      hasMore,
+      nextFrom: hasMore ? from + (firstOmitted ?? examined) : undefined,
     },
   });
 }

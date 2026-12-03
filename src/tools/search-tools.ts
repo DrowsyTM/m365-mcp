@@ -52,7 +52,7 @@ export const FindChannelInputSchema = z.object({
 
 export const SearchEmailInputSchema = z.object({
   query: z.string().min(1, 'Query cannot be empty'),
-  maxResults: z.number().optional().default(DEFAULT_PAGE_SIZE),
+  maxResults: z.number().int().positive().optional().default(DEFAULT_PAGE_SIZE),
   from: z.number().min(0).optional().default(0),
   size: z.number().min(1).max(MAX_PAGE_SIZE).optional().default(DEFAULT_PAGE_SIZE),
 });
@@ -169,12 +169,13 @@ const searchEmailToolDefinition: Tool = {
         description: 'Search query with optional operators. Supports: from:email, to:name, subject:"text", hasattachment:true, sent:YYYY-MM-DD, sent:>=YYYY-MM-DD, sent:today, is:read, is:unread. Plain text searches across subject and body.',
       },
       maxResults: {
-        type: 'number',
-        description: 'Maximum number of results to return (default: 25)',
+        type: 'integer',
+        minimum: 1,
+        description: 'Maximum number of emails to return, a positive integer (default: 25).',
       },
       from: {
         type: 'number',
-        description: 'Starting offset for pagination (0-based, default: 0). Use this to get subsequent pages of results.',
+        description: 'Starting offset (default: 0). Pass pagination.nextFrom here to continue, even if a page contains no emails.',
       },
       size: {
         type: 'number',
@@ -359,16 +360,7 @@ async function handleSearchEmail(
     data: {
       query: input.query,
       resultCount: result.value.results.length,
-      pagination: {
-        from: result.value.pagination.from,
-        size: result.value.pagination.size,
-        returned: result.value.pagination.returned,
-        total: result.value.pagination.total,
-        hasMore: result.value.pagination.hasMore,
-        nextFrom: result.value.pagination.hasMore
-          ? result.value.pagination.from + result.value.pagination.returned
-          : undefined,
-      },
+      pagination: result.value.pagination,
       ...(result.value.filteredCount ? {
         calendarResponsesFiltered: result.value.filteredCount,
         note: 'Calendar responses (Accepted/Declined/Tentative) were excluded. Each result includes an emailType field.',

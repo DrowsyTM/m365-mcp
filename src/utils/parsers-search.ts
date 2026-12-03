@@ -393,18 +393,21 @@ export function normalizeEmailQuery(query: string): string {
  * By default, calendar responses (Accepted/Declined/Tentative/Canceled)
  * are filtered out. Set `excludeCalendarResponses: false` to include them.
  * `examined` counts every item Substrate returned, filtered or not, and
- * `moreAvailable` is Substrate's own `MoreResultsAvailable` flag.
+ * `moreAvailable` is Substrate's own `MoreResultsAvailable` flag. With a limit,
+ * `firstOmitted` is the zero-based source offset of the first email held back.
  */
 export function parseEmailSearchResults(
   entitySets: unknown[] | undefined,
-  options: { excludeCalendarResponses?: boolean } = {},
-): { results: EmailSearchResult[]; total?: number; filteredCount?: number; examined: number; moreAvailable?: boolean } {
+  options: { excludeCalendarResponses?: boolean; limit?: number } = {},
+): { results: EmailSearchResult[]; total?: number; filteredCount?: number; examined: number; moreAvailable?: boolean; firstOmitted?: number } {
   const excludeCalendar = options.excludeCalendarResponses ?? true;
+  const limit = options.limit ?? Infinity;
   const results: EmailSearchResult[] = [];
   let total: number | undefined;
   let filteredCount = 0;
   let examined = 0;
   let moreAvailable: boolean | undefined;
+  let firstOmitted: number | undefined;
 
   if (!Array.isArray(entitySets)) {
     return { results, total, examined };
@@ -434,8 +437,10 @@ export function parseEmailSearchResults(
             if (parsed) {
               if (excludeCalendar && parsed.emailType === 'calendar-response') {
                 filteredCount++;
-              } else {
+              } else if (results.length < limit) {
                 results.push(parsed);
+              } else {
+                firstOmitted ??= examined - 1;
               }
             }
           }
@@ -444,7 +449,7 @@ export function parseEmailSearchResults(
     }
   }
 
-  return { results, total, filteredCount: filteredCount > 0 ? filteredCount : undefined, examined, moreAvailable };
+  return { results, total, filteredCount: filteredCount > 0 ? filteredCount : undefined, examined, moreAvailable, firstOmitted };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
