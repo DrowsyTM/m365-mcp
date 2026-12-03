@@ -51,36 +51,40 @@ export function positionalProp(tool: Tool): string | null {
   return requiredProps(tool).find(name => (props[name]?.type ?? 'string') === 'string') ?? null;
 }
 
-const COMMAND_ALIASES = [
-  ['login', 'm365_login'],
-  ['status', 'm365_status'],
-  ['email', 'outlook_search_email'],
-] as const;
+// Match CLI commands in the pre-rename namespace without changing MCP names.
+const LEGACY_COMMAND_NAMES: Record<string, string> = {
+  m365_login: 'teams_login',
+  m365_status: 'teams_status',
+  outlook_search_email: 'teams_search_email',
+};
+
+const commandKey = (name: string): string =>
+  Object.hasOwn(LEGACY_COMMAND_NAMES, name) ? LEGACY_COMMAND_NAMES[name] : name;
 
 const normalise = (name: string): string => name.replace(/_/g, '').toLowerCase();
 
 /**
  * Resolves a typed command to a tool name.
  *
- * Tries the exact tool name and explicit CLI aliases first. Then tries the
- * `teams_`, `teams_search_` and `teams_get_` prefixes, a unique `teams_<cmd>*`
- * prefix match, and finally a unique substring match ignoring underscores.
+ * Tries the exact MCP name first. In the CLI namespace it then tries the
+ * exact name, the `teams_`, `teams_search_` and `teams_get_` expansions,
+ * a unique `teams_<cmd>*` prefix, and a unique substring ignoring underscores.
  */
 export function resolveToolName(names: string[], command: string): string {
   const cmd = command.toLowerCase();
   if (names.includes(cmd)) return cmd;
 
-  const alias = COMMAND_ALIASES.find(([shortcut]) => shortcut === cmd)?.[1];
-  if (alias && names.includes(alias)) return alias;
+  for (const key of [cmd, `teams_${cmd}`, `teams_search_${cmd}`, `teams_get_${cmd}`]) {
+    const exact = names.find(name => commandKey(name) === key);
+    if (exact) return exact;
+  }
 
-  const exact = [`teams_${cmd}`, `teams_search_${cmd}`, `teams_get_${cmd}`]
-    .find(name => names.includes(name));
-  if (exact) return exact;
-
-  const prefixed = names.filter(name => name.startsWith(`teams_${cmd}`));
+  const prefix = `teams_${cmd}`;
+  const prefixed = names.filter(name => commandKey(name).startsWith(prefix));
   if (prefixed.length === 1) return prefixed[0];
 
-  const fuzzy = names.filter(name => normalise(name).includes(normalise(cmd)));
+  const needle = normalise(cmd);
+  const fuzzy = names.filter(name => normalise(commandKey(name)).includes(needle));
   if (fuzzy.length === 1) return fuzzy[0];
 
   const candidates = prefixed.length ? prefixed : fuzzy;
@@ -93,12 +97,11 @@ export function resolveToolName(names: string[], command: string): string {
 
 /** The shortest form that still resolves back to this tool - used in help output. */
 export function shortName(names: string[], toolName: string): string {
-  const alias = COMMAND_ALIASES.find(([, name]) => name === toolName)?.[0];
-  if (alias && !names.includes(alias)) return alias;
+  const key = commandKey(toolName);
 
   const candidates = [
-    toolName.replace(/^teams_(get_|search_|list_|find_)?/, ''),
-    toolName.replace(/^teams_/, ''),
+    key.replace(/^teams_(get_|search_|list_|find_)?/, ''),
+    key.replace(/^teams_/, ''),
   ];
   for (const candidate of candidates) {
     if (!candidate) continue;

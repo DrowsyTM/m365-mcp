@@ -43,6 +43,13 @@ describe('resolveToolName', () => {
     ['m365_login', 'm365_login'],
     ['m365_status', 'm365_status'],
     ['outlook_search_email', 'outlook_search_email'],
+    ['TEAMS_LOGIN', 'm365_login'],
+    ['teams_status', 'm365_status'],
+    ['teams_search_email', 'outlook_search_email'],
+    ['log', 'm365_login'],
+    ['stat', 'm365_status'],
+    ['searchemail', 'outlook_search_email'],
+    ['ou', 'teams_create_group_chat'],
     ['login', 'm365_login'],
     ['status', 'm365_status'],
     ['email', 'outlook_search_email'],
@@ -66,6 +73,16 @@ describe('resolveToolName', () => {
 
   it('rejects an unknown command', () => {
     expect(() => resolveToolName(names, 'nope')).toThrow(UsageError);
+  });
+
+  it('does not abbreviate the renamed MCP namespace', () => {
+    expect(() => resolveToolName(names, 'outlook_search')).toThrow(/Unknown command/);
+  });
+
+  it('does not interpret a formerly ambiguous email abbreviation as emoji search', () => {
+    expect(() => resolveToolName(names, 'search_em')).toThrow(
+      "Ambiguous command 'search_em' - matches outlook_search_email, teams_search_emoji.",
+    );
   });
 
   it('rejects an ambiguous command and names the candidates', () => {
